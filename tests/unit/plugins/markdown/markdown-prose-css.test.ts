@@ -175,3 +175,67 @@ describe("markdown prose heading anchor affordance", () => {
     );
   });
 });
+
+describe("markdown frontmatter card styles", () => {
+  it("uses semantic tokens and wraps long values", () => {
+    const card = ruleBody(".md-frontmatter {");
+    expect(card).toContain("margin-block: 0 var(--md-space-3)");
+    expect(card).toContain("padding: 0.7em 0.85em");
+    expect(card).toContain("font-size: 0.9375em");
+    expect(card).toContain("border: 1px solid var(--border)");
+    expect(card).toContain("border-radius: 0.375rem");
+    expect(card).toContain("color-mix(in oklab, var(--muted)");
+
+    const list = ruleBody(".md-frontmatter-list");
+    expect(list).toContain(
+      "grid-template-columns: fit-content(35%) minmax(0, 1fr)"
+    );
+    expect(list).toContain("align-items: baseline");
+
+    const field = ruleBody(".md-frontmatter-field");
+    expect(field).toContain("grid-template-columns: subgrid");
+    expect(field).toContain("grid-column: 1 / -1");
+
+    const value = ruleBody(".md-frontmatter-value");
+    expect(value).toContain("white-space: pre-wrap");
+    expect(value).toContain("overflow-wrap: anywhere");
+
+    expect(ruleBody(".md-frontmatter-key")).toContain(
+      "color: var(--muted-foreground)"
+    );
+
+    const code = ruleBody(".md-frontmatter-yaml");
+    expect(code).toContain("var(--pier-mono-font-family)");
+    expect(code).toContain("white-space: pre-wrap");
+  });
+
+  it("single-sources the mono stack through the font token", () => {
+    // Mono 字体栈归 font.store / globals.css 所有；markdown 只消费令牌，
+    // 不在 prose.css 里再抄一份字面字体列表。
+    expect(css).not.toContain("ui-monospace");
+    expect(ruleBody(".md-inline-code")).toContain(
+      "var(--pier-mono-font-family)"
+    );
+    expect(ruleBody(".md-footnote-popover .md-inline-code")).toContain(
+      "var(--pier-mono-font-family)"
+    );
+  });
+
+  it("stays non-interactive and avoids paint effects", () => {
+    for (const selector of [
+      ".md-frontmatter {",
+      ".md-frontmatter-list",
+      ".md-frontmatter-field",
+      ".md-frontmatter-key",
+      ".md-frontmatter-value",
+      ".md-frontmatter-yaml",
+    ]) {
+      const body = ruleBody(selector);
+      expect(body).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
+      expect(body).not.toContain("rgb(");
+      expect(body).not.toContain("position: absolute");
+      expect(body).not.toContain("backdrop-filter");
+      expect(body).not.toContain("transform:");
+    }
+  });
+});

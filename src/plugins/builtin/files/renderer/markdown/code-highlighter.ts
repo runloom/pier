@@ -4,7 +4,7 @@ import type {
   MarkdownCodeHighlightResponse,
   MarkdownCodeHighlightToken,
 } from "./code-highlight-protocol.ts";
-import { markdownSourceFitsByteLimit } from "./parser.ts";
+import { markdownSourceFitsByteLimit } from "./source-budget.ts";
 
 const MAX_HIGHLIGHT_BYTES = 512 * 1024;
 const DEFAULT_HIGHLIGHT_TIMEOUT_MS = 30_000;

@@ -3,7 +3,14 @@ import {
   markdownDocumentBlockTexts,
 } from "@plugins/builtin/files/renderer/markdown/comments/block-text.ts";
 import { buildMarkdownCommentSurfaceFromIr } from "@plugins/builtin/files/renderer/markdown/comments/surface.ts";
-import type { MarkdownIrDocument } from "@plugins/builtin/files/renderer/markdown/ir.ts";
+import {
+  buildMarkdownCommentTarget,
+  contentHashForBlock,
+} from "@plugins/builtin/files/renderer/markdown/comments/target.ts";
+import type {
+  MarkdownBlock,
+  MarkdownIrDocument,
+} from "@plugins/builtin/files/renderer/markdown/ir.ts";
 import { markdownBlockContentHash } from "@shared/comments/markdown-hash.ts";
 import type { CommentThread } from "@shared/contracts/comments/base.ts";
 import { describe, expect, it } from "vitest";
@@ -116,5 +123,40 @@ describe("buildMarkdownCommentSurfaceFromIr + projectComment", () => {
       surface
     );
     expect(result.status).toBe("drifted");
+  });
+});
+
+describe("markdown frontmatter is not commentable", () => {
+  const frontmatter: MarkdownBlock = {
+    fields: [
+      { format: "text", key: "name", value: "demo" },
+      { format: "yaml", key: "nested", value: "x: 1" },
+    ],
+    kind: "frontmatter",
+    parsed: true,
+    range: { endLine: 4, endOffset: 24, startLine: 1, startOffset: 0 },
+    raw: "name: demo\nnested:\n  x: 1",
+  };
+
+  it("has no plain text, hash, or comment target", () => {
+    expect(markdownBlockPlainText(frontmatter)).toBe("");
+    expect(markdownDocumentBlockTexts([frontmatter])).toEqual([]);
+    expect(contentHashForBlock(frontmatter)).toBeNull();
+    expect(
+      buildMarkdownCommentTarget({ block: frontmatter, path: "docs/a.md" })
+    ).toBeNull();
+  });
+
+  it("keeps body blocks commentable next to frontmatter", () => {
+    const document = doc();
+    const surface = buildMarkdownCommentSurfaceFromIr({
+      ...document,
+      blocks: [frontmatter, ...document.blocks],
+    });
+    const result = projectComment(
+      mdThread({ contentHash: markdownBlockContentHash("Body paragraph") }),
+      surface
+    );
+    expect(result.status).toBe("located");
   });
 });

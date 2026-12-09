@@ -10,11 +10,13 @@ import type {
 } from "mdast";
 import { toString as mdastToString } from "mdast-util-to-string";
 import remarkDirective from "remark-directive";
+import remarkFrontmatter from "remark-frontmatter";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import remarkParse from "remark-parse";
 import { unified } from "unified";
 import type { Node, Position } from "unist";
+import { markdownFrontmatterDataFromYaml } from "./frontmatter/fields.ts";
 import { collectHtmlBlockHeadings } from "./html/headings.ts";
 import {
   MARKDOWN_IR_VERSION,
@@ -26,9 +28,10 @@ import {
   type MarkdownParseResponse,
   type MarkdownSourceRange,
 } from "./ir.ts";
+import { markdownSourceFitsByteLimit } from "./source-budget.ts";
 
 export { MARKDOWN_IR_VERSION } from "./ir.ts";
-export const MARKDOWN_MAX_SOURCE_BYTES = 10 * 1024 * 1024;
+export { MARKDOWN_MAX_SOURCE_BYTES } from "./source-budget.ts";
 
 interface DirectiveNode extends Parent {
   attributes?: Record<string, string>;
@@ -316,6 +319,15 @@ function blockToIr(
       ];
     case "thematicBreak":
       return [{ kind: "thematicBreak", range }];
+    case "yaml":
+      return [
+        {
+          ...markdownFrontmatterDataFromYaml(node.value),
+          kind: "frontmatter",
+          range,
+          raw: node.value,
+        },
+      ];
     case "html":
       collectHtmlBlockHeadings(node.value, range, slugger, headings);
       return [{ kind: "html", range, value: node.value }];
@@ -389,7 +401,8 @@ const markdownParser = unified()
   .use(remarkParse)
   .use(remarkGfm)
   .use(remarkMath)
-  .use(remarkDirective);
+  .use(remarkDirective)
+  .use(remarkFrontmatter, ["yaml"]);
 
 export function parseMarkdownToIr(source: string): MarkdownIrDocument {
   const tree = markdownParser.parse(source) as Root;
@@ -403,33 +416,13 @@ export function parseMarkdownToIr(source: string): MarkdownIrDocument {
   return {
     blocks,
     headings,
-    plainText: mdastToString(tree),
+    plainText: mdastToString({
+      ...tree,
+      children: tree.children.filter((child) => child.type !== "yaml"),
+    }),
     sourceLength: source.length,
     version: MARKDOWN_IR_VERSION,
   };
-}
-
-export function markdownSourceFitsByteLimit(
-  source: string,
-  limit = MARKDOWN_MAX_SOURCE_BYTES
-): boolean {
-  let bytes = 0;
-  for (const character of source) {
-    const codePoint = character.codePointAt(0) ?? 0;
-    if (codePoint <= 0x7f) {
-      bytes += 1;
-    } else if (codePoint <= 0x7_ff) {
-      bytes += 2;
-    } else if (codePoint <= 0xff_ff) {
-      bytes += 3;
-    } else {
-      bytes += 4;
-    }
-    if (bytes > limit) {
-      return false;
-    }
-  }
-  return true;
 }
 
 export function parseMarkdownRequest(

@@ -75,6 +75,9 @@ export function markdownBlockPlainText(block: MarkdownBlock): string {
         .join("\n");
     case "thematicBreak":
       return "";
+    // 元数据是文档属性，不是正文：不生成指纹 / excerpt / 评论铬。
+    case "frontmatter":
+      return "";
     default:
       return "";
   }
