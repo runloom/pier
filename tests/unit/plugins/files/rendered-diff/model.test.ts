@@ -216,3 +216,27 @@ describe("rendered local diff model", () => {
     expect(result.blocks.map(({ kind }) => kind)).toEqual(["deleted", "added"]);
   });
 });
+
+describe("rendered local diff frontmatter", () => {
+  it("renders metadata changes as separate deleted and added blocks", () => {
+    const result = model(
+      "---\ntitle: Old\n---\n\nBody\n",
+      "---\ntitle: New\n---\n\nBody\n"
+    );
+
+    expect(result.blocks.map(({ block, kind }) => [kind, block.kind])).toEqual([
+      ["deleted", "frontmatter"],
+      ["added", "frontmatter"],
+    ]);
+    expect(result.blocks[0]?.block).toMatchObject({
+      fields: [{ format: "text", key: "title", value: "Old" }],
+      kind: "frontmatter",
+      parsed: true,
+    });
+    expect(result.blocks[1]?.block).toMatchObject({
+      fields: [{ format: "text", key: "title", value: "New" }],
+      kind: "frontmatter",
+      parsed: true,
+    });
+  });
+});

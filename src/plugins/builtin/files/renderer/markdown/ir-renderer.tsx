@@ -24,6 +24,7 @@ import { wrapBlocksWithComments } from "./comments/ir-blocks.tsx";
 import type { MarkdownIrCommentsChrome } from "./comments/ir-types.ts";
 import type { MarkdownCrossModeAnchor } from "./cross-mode-anchor.ts";
 import { MarkdownDiagram } from "./diagram.tsx";
+import { MarkdownFrontmatterCard } from "./frontmatter/card.tsx";
 import { markdownHtmlRenderEnv } from "./html/env.ts";
 import { renderMarkdownHtmlBlock } from "./html/render.tsx";
 import type { MarkdownBlock } from "./ir.ts";
@@ -468,6 +469,8 @@ export function renderMarkdownBlock(
           <div>{renderBlocks(block.blocks, context)}</div>
         </div>
       );
+    case "frontmatter":
+      return <MarkdownFrontmatterCard block={block} context={context} />;
     case "unsupported":
       return (
         <pre

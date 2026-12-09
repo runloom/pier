@@ -7,6 +7,7 @@ import {
   createMarkdownRuntime,
   paginateMarkdownDocument,
 } from "@plugins/builtin/files/renderer/markdown/runtime.ts";
+import { findMarkdownSearchMatches } from "@plugins/builtin/files/renderer/markdown/search.ts";
 import { describe, expect, it, vi } from "vitest";
 
 class FakeMarkdownWorker {
@@ -281,5 +282,29 @@ describe("Markdown semantic pagination", () => {
         );
       })
     ).toBe(true);
+  });
+});
+
+describe("Markdown frontmatter pagination and search", () => {
+  const source = "---\ntitle: X\n---\n\n# Body\n\npara";
+  const document = parseMarkdownToIr(source);
+  const pagination = paginateMarkdownDocument(document, { maxBlocks: 1 });
+
+  it("keeps frontmatter as the first block on page 0", () => {
+    const firstPage = pagination.pages[0];
+    expect(firstPage?.blocks[0]).toMatchObject({
+      kind: "frontmatter",
+      range: { startOffset: 0 },
+    });
+    expect(pagination.pages.flatMap((page) => page.blocks)).toEqual(
+      document.blocks
+    );
+    expect(pagination.pageByHeadingId.body).toBeGreaterThan(0);
+  });
+
+  it("does not search metadata values", () => {
+    expect(findMarkdownSearchMatches(pagination, "X")).toEqual([]);
+    expect(findMarkdownSearchMatches(pagination, "Body")).toHaveLength(1);
+    expect(findMarkdownSearchMatches(pagination, "para")).toHaveLength(1);
   });
 });

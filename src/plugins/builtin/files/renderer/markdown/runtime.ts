@@ -6,7 +6,7 @@ import type {
   MarkdownParseResponse,
   MarkdownSourceRange,
 } from "./ir.ts";
-import { markdownSourceFitsByteLimit } from "./parser.ts";
+import { markdownSourceFitsByteLimit } from "./source-budget.ts";
 
 interface MarkdownWorkerLike {
   onerror: ((event: ErrorEvent) => void) | null;

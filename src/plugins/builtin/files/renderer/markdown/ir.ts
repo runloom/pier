@@ -63,6 +63,12 @@ export interface MarkdownTableRow extends MarkdownNodeBase {
   cells: MarkdownTableCell[];
 }
 
+export interface MarkdownFrontmatterField {
+  format: "text" | "yaml";
+  key: string;
+  value: string;
+}
+
 export type MarkdownBlock =
   | (MarkdownNodeBase & {
       children: MarkdownInline[];
@@ -114,6 +120,12 @@ export type MarkdownBlock =
       identifier: string;
       kind: "footnoteDefinition";
       label: string;
+    })
+  | (MarkdownNodeBase & {
+      fields: MarkdownFrontmatterField[];
+      kind: "frontmatter";
+      parsed: boolean;
+      raw: string;
     })
   | (MarkdownNodeBase & {
       kind: "unsupported";

@@ -200,7 +200,7 @@
 
 [data-slot="markdown-prose"] .md-inline-code {
   padding: 0.15em 0.35em;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-family: var(--pier-mono-font-family);
   font-size: 0.875em;
   color: var(--foreground);
   overflow-wrap: anywhere;
@@ -536,10 +536,56 @@
 }
 .md-footnote-popover .md-inline-code {
   padding: 0.15em 0.35em;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-family: var(--pier-mono-font-family);
   font-size: 0.875em;
   color: var(--foreground);
   overflow-wrap: anywhere;
   background-color: var(--muted);
   border-radius: 0.25rem;
+}
+
+/* Frontmatter metadata card: static top-of-document fields, no controls. */
+[data-slot="markdown-prose"] .md-frontmatter {
+  padding: 0.7em 0.85em;
+  margin-block: 0 var(--md-space-3);
+  font-size: 0.9375em;
+  line-height: 1.5;
+  background-color: color-mix(in oklab, var(--muted) 35%, transparent);
+  border: 1px solid var(--border);
+  border-radius: 0.375rem;
+}
+[data-slot="markdown-prose"] .md-frontmatter-list {
+  display: grid;
+  grid-template-columns: fit-content(35%) minmax(0, 1fr);
+  row-gap: 0.35em;
+  column-gap: 1em;
+  align-items: baseline;
+  margin: 0;
+}
+[data-slot="markdown-prose"] .md-frontmatter-field {
+  display: grid;
+  grid-template-columns: subgrid;
+  grid-column: 1 / -1;
+  align-items: baseline;
+  min-width: 0;
+}
+[data-slot="markdown-prose"] .md-frontmatter-key {
+  margin: 0;
+  color: var(--muted-foreground);
+  overflow-wrap: anywhere;
+}
+[data-slot="markdown-prose"] .md-frontmatter-value {
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+[data-slot="markdown-prose"] .md-frontmatter-yaml,
+[data-slot="markdown-prose"] .md-frontmatter-raw {
+  margin: 0;
+  font-family: var(--pier-mono-font-family);
+  font-size: 0.85em;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
 }
