@@ -2,6 +2,9 @@ import type {
   MarkdownCodeHighlightRequest,
   MarkdownCodeHighlightResponse,
 } from "@plugins/builtin/files/renderer/markdown/code-highlight-protocol.ts";
+// The worker entry installs `self.onmessage` when evaluated; the tests below
+// drive that handler in-process instead of spawning a real worker.
+import "@plugins/builtin/files/renderer/markdown/code-highlight.worker.ts";
 import {
   createMarkdownCodeHighlighter,
   type MarkdownCodeHighlightWorker,
@@ -25,6 +28,32 @@ class FakeHighlightWorker implements MarkdownCodeHighlightWorker {
   respond(response: MarkdownCodeHighlightResponse) {
     this.onmessage?.(new MessageEvent("message", { data: response }));
   }
+}
+
+/** Dispatch one request to the worker handler installed on `self`. */
+function dispatchToHighlightWorker(
+  request: MarkdownCodeHighlightRequest
+): Promise<MarkdownCodeHighlightResponse> {
+  if (typeof self.onmessage !== "function") {
+    throw new Error("missing Markdown highlight worker handler");
+  }
+  const { promise, resolve } =
+    Promise.withResolvers<MarkdownCodeHighlightResponse>();
+  const originalPostMessage = self.postMessage;
+  Object.defineProperty(self, "postMessage", {
+    configurable: true,
+    value: (message: MarkdownCodeHighlightResponse) => {
+      Object.defineProperty(self, "postMessage", {
+        configurable: true,
+        value: originalPostMessage,
+        writable: true,
+      });
+      resolve(message);
+    },
+    writable: true,
+  });
+  self.onmessage(new MessageEvent("message", { data: request }));
+  return promise;
 }
 
 describe("Markdown code highlighter runtime", () => {
@@ -180,31 +209,7 @@ describe("Markdown code highlighter runtime", () => {
       type: "highlight",
     };
 
-    await import(
-      "@plugins/builtin/files/renderer/markdown/code-highlight.worker.ts"
-    );
-    const dispatch = (request: MarkdownCodeHighlightRequest) => {
-      const response = new Promise<MarkdownCodeHighlightResponse>((resolve) => {
-        const originalPostMessage = self.postMessage;
-        Object.defineProperty(self, "postMessage", {
-          configurable: true,
-          value: (message: MarkdownCodeHighlightResponse) => {
-            Object.defineProperty(self, "postMessage", {
-              configurable: true,
-              value: originalPostMessage,
-              writable: true,
-            });
-            resolve(message);
-          },
-          writable: true,
-        });
-      });
-      if (typeof self.onmessage !== "function") {
-        throw new Error("missing Markdown highlight worker handler");
-      }
-      self.onmessage(new MessageEvent("message", { data: request }));
-      return response;
-    };
+    const dispatch = dispatchToHighlightWorker;
 
     expect(unsupportedRequest).toMatchObject({ themeRegistration });
     expect(supportedRequest).not.toEqual(
@@ -232,39 +237,17 @@ describe("Markdown code highlighter runtime", () => {
     ["light", PIER_BRAND_PALETTE.primary],
   ] as const)("tokenizes decorator punctuation with the %s Pierre registration", async (mode, expectedColor) => {
     const registration = getShikiTheme("pierre", mode);
-    const request = {
+    const theme = registration.name;
+    if (!theme) throw new Error("missing Pierre theme name");
+    const request: MarkdownCodeHighlightRequest = {
       code: "@sealed\nclass Example {}",
       language: "ts",
       requestId: `markdown-pierre-${mode}`,
-      theme: registration.name ?? `pierre-${mode}`,
-      themeRegistration: registration,
-      type: "highlight" as const,
+      theme,
+      themeRegistration: { ...registration, name: theme },
+      type: "highlight",
     };
-    const response = new Promise<MarkdownCodeHighlightResponse>((resolve) => {
-      const originalPostMessage = self.postMessage;
-      Object.defineProperty(self, "postMessage", {
-        configurable: true,
-        value: (message: MarkdownCodeHighlightResponse) => {
-          Object.defineProperty(self, "postMessage", {
-            configurable: true,
-            value: originalPostMessage,
-            writable: true,
-          });
-          resolve(message);
-        },
-        writable: true,
-      });
-    });
-
-    await import(
-      "@plugins/builtin/files/renderer/markdown/code-highlight.worker.ts"
-    );
-    if (typeof self.onmessage !== "function") {
-      throw new Error("missing Markdown highlight worker handler");
-    }
-    self.onmessage(new MessageEvent("message", { data: request }));
-
-    const outcome = await response;
+    const outcome = await dispatchToHighlightWorker(request);
     expect(outcome.type).toBe("highlighted");
     if (outcome.type !== "highlighted") {
       throw new Error("Markdown highlighting failed");
@@ -272,5 +255,31 @@ describe("Markdown code highlighter runtime", () => {
     const decoratorToken = outcome.lines[0]?.[0];
     expect(decoratorToken?.content).toContain("@");
     expect(decoratorToken?.color?.toLowerCase()).toBe(expectedColor);
+  });
+
+  it.each([
+    ["rust", "pub fn answer() -> u8 { 42 }", "fn"],
+    ["go", 'func main() { println("hi") }', "func"],
+    ["toml", '[package]\nname = "pier"', "package"],
+  ] as const)("tokenizes %s fences, which the web-only bundle does not ship", async (language, code, keyword) => {
+    const outcome = await dispatchToHighlightWorker({
+      code,
+      language,
+      requestId: `markdown-full-bundle-${language}`,
+      theme: "github-dark",
+      type: "highlight",
+    });
+    expect(outcome.type).toBe("highlighted");
+    if (outcome.type !== "highlighted") {
+      throw new Error("Markdown highlighting failed");
+    }
+    expect(
+      outcome.lines
+        .map((line) => line.map((token) => token.content).join(""))
+        .join("\n")
+    ).toBe(code);
+    expect(
+      outcome.lines.flat().find((token) => token.content === keyword)?.color
+    ).toBeTruthy();
   });
 });

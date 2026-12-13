@@ -1,11 +1,13 @@
 import type { ThemeRegistration } from "shiki";
+// `shiki/bundle/web` ships only web-centric languages (no rust / go / toml …),
+// so those fences silently fell back to plain text.
 import {
   type BundledLanguage,
   type BundledTheme,
   bundledLanguages,
   bundledThemes,
   codeToTokens,
-} from "shiki/bundle/web";
+} from "shiki/bundle/full";
 import type {
   MarkdownCodeHighlightRequest,
   MarkdownCodeHighlightResponse,

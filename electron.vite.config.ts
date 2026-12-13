@@ -66,6 +66,13 @@ export default defineConfig({
     // (同一依赖图混载两代 ?v= 哈希 → React/事件系统分叉，实测表现为
     // RGL 拖拽/调整在 dev 全哑而 build 正常)。
     cacheDir: resolve(import.meta.dirname, ".vite"),
+    // 生产 worker 走 ES module 格式：worker 入口里的动态 import 保持按需拆 chunk
+    // （Shiki 语言 grammar / wasm 用到才加载），不再整体内联成单个 IIFE 文件；
+    // 默认 iife 会让 Markdown 高亮 worker 常驻全部语言的字符串载荷。
+    // 作用于全部 renderer worker，含 ?worker&inline（变成 blob module worker）。
+    worker: {
+      format: "es",
+    },
     // 端口由 worktree dev profile 管理, 避免多 worktree 互相抢 5173.
     // strictPort 关键: vite 默认 +1 fallback 与 main 进程 ELECTRON_RENDERER_URL
     // 静态注入不同步 → renderer 加载 404 白屏.

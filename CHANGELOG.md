@@ -4,6 +4,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- **Markdown 里的 Rust、Go、TOML 等语言的代码块现在也有语法高亮。** 此前只有 TypeScript、JavaScript、Python、JSON 这类常用语言会着色，其余语言整块显示为纯文本；现在代码块标了语言就按当前主题着色，标记认不出时仍按纯文本显示。
+
 ## [0.1.67] - 2026-12-09
 
 ### Added
