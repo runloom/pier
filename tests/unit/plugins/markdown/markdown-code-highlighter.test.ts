@@ -282,4 +282,54 @@ describe("Markdown code highlighter runtime", () => {
       outcome.lines.flat().find((token) => token.content === keyword)?.color
     ).toBeTruthy();
   });
+
+  it.each([
+    ["rust,no_run", "pub fn answer() -> u8 { 42 }", "fn"],
+    ["no_run,rust", "pub fn answer() -> u8 { 42 }", "fn"],
+    ["rust,compile_fail,edition2021", "pub fn answer() -> u8 { 42 }", "fn"],
+    ["rs,ignore", "pub fn answer() -> u8 { 42 }", "fn"],
+    ["{.rust}", "pub fn answer() -> u8 { 42 }", "fn"],
+    ["ts{1,3}", "const answer = 42;", "const"],
+    ["ts:src/demo.ts", "const answer = 42;", "const"],
+    ["c++,no_run", "int main() { return 0; }", "int"],
+  ] as const)("resolves fenced language modifiers in %s", async (language, code, keyword) => {
+    const outcome = await dispatchToHighlightWorker({
+      code,
+      language,
+      requestId: `markdown-fence-modifier-${language}`,
+      theme: "github-dark",
+      type: "highlight",
+    });
+    expect(outcome.type).toBe("highlighted");
+    if (outcome.type !== "highlighted") {
+      throw new Error("Markdown highlighting failed");
+    }
+    expect(
+      outcome.lines
+        .map((line) => line.map((token) => token.content).join(""))
+        .join("\n")
+    ).toBe(code);
+    expect(
+      outcome.lines.flat().find((token) => token.content === keyword)?.color
+    ).toBeTruthy();
+  });
+
+  it.each([
+    "no_run",
+    "text,rust",
+    "plaintext,diff",
+    "unknown:main.rs",
+  ])("stays plain for non-language or explicit plain fence tag %s", async (language) => {
+    const outcome = await dispatchToHighlightWorker({
+      code: "pub fn answer() -> u8 { 42 }",
+      language,
+      requestId: `markdown-fence-plain-${language}`,
+      theme: "github-dark",
+      type: "highlight",
+    });
+    expect(outcome).toEqual({
+      requestId: `markdown-fence-plain-${language}`,
+      type: "error",
+    });
+  });
 });

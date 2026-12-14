@@ -1,3 +1,4 @@
+import { resolveFenceLanguageTag } from "@shared/source-editor/fence-language-tag.ts";
 import type { ThemeRegistration } from "shiki";
 // `shiki/bundle/web` ships only web-centric languages (no rust / go / toml …),
 // so those fences silently fell back to plain text.
@@ -17,11 +18,8 @@ const FALLBACK_DARK_THEME: BundledTheme = "github-dark";
 const FALLBACK_LIGHT_THEME: BundledTheme = "github-light";
 const themeRegistrations = new Map<string, ThemeRegistration>();
 
-function bundledLanguage(value: string): BundledLanguage | null {
-  const normalized = value.trim().toLowerCase();
-  return Object.hasOwn(bundledLanguages, normalized)
-    ? (normalized as BundledLanguage)
-    : null;
+function lookupBundledLanguage(tag: string): BundledLanguage | null {
+  return Object.hasOwn(bundledLanguages, tag) ? (tag as BundledLanguage) : null;
 }
 
 function bundledTheme(value: string): BundledTheme {
@@ -47,7 +45,10 @@ async function highlight(
   request: MarkdownCodeHighlightRequest
 ): Promise<MarkdownCodeHighlightResponse> {
   const theme = requestTheme(request);
-  const language = bundledLanguage(request.language);
+  const language = resolveFenceLanguageTag(
+    request.language,
+    lookupBundledLanguage
+  );
   if (!language) return { requestId: request.requestId, type: "error" };
   try {
     const result = await codeToTokens(request.code, {
