@@ -41,6 +41,7 @@ import { swift } from "@codemirror/legacy-modes/mode/swift";
 import { toml } from "@codemirror/legacy-modes/mode/toml";
 import { svelte } from "@replit/codemirror-lang-svelte";
 import { pierAstroLanguage } from "./astro-language.ts";
+import { resolveFenceLanguageTag } from "./fence-language-tag.ts";
 import { graphqlMode, hclMode, mermaidMode } from "./stream-modes.ts";
 
 function stream(
@@ -172,11 +173,11 @@ const LANGUAGE_BY_TAG: ReadonlyMap<string, Language> = (() => {
   return map;
 })();
 
+function lookupHighlightLanguage(tag: string): Language | null {
+  return LANGUAGE_BY_TAG.get(tag) ?? null;
+}
+
 /** Resolve a fence / LSP language tag to a CodeMirror Language. */
 export function pierHighlightLanguage(name: string): Language | null {
-  const key = name.trim().toLowerCase();
-  if (key.length === 0) {
-    return null;
-  }
-  return LANGUAGE_BY_TAG.get(key) ?? null;
+  return resolveFenceLanguageTag(name, lookupHighlightLanguage);
 }
