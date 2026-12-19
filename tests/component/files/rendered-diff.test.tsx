@@ -403,12 +403,15 @@ describe("Markdown local change reading", () => {
         "Historical images aren't loaded. Check their addresses and descriptions in Source."
       )
     ).toBeVisible();
-    expect(readDocument.mock.calls).toEqual([
-      [{ root: "/repo", path: "new.png" }],
-    ]);
     expect(
       await screen.findByText("Old", { selector: ".md-img-fallback" })
     ).toBeVisible();
+    expect(
+      await screen.findByText("New", { selector: ".md-img-fallback" })
+    ).toBeVisible();
+    expect(readDocument.mock.calls).toEqual([
+      [{ root: "/repo", path: "new.png" }],
+    ]);
     expect(consoleError).not.toHaveBeenCalled();
   });
 
