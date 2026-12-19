@@ -464,11 +464,19 @@ describe("multi-window panel id scoping (#16 #30)", () => {
     );
   });
 
-  it("all forward callbacks unscope before sending to renderer (raw id matches dockview)", async () => {
+  it("all forward callbacks unscope before sending to renderer (raw id matches dockview)", async ({
+    onTestFinished,
+  }) => {
     // Swift forward 传 scoped panelId (因为 swift 内部 dict key 是 scoped), main 必须
     // unscope 后给 renderer. 缺这条 React 端收到 "1::terminal-1" 但 dockview state
     // 用 "terminal-1", 事件 filter (`req.panelId !== panelId`) 永远不命中, 全部 drop.
     const { fakeAddon, handlers, win } = await setupHarness(5);
+    // Use the same module instance as the handlers installed after vi.resetModules().
+    const { resetTerminalCwdForwardingForTests } = await import(
+      "@main/ipc/terminal/cwd-forwarding.ts"
+    );
+    onTestFinished(resetTerminalCwdForwardingForTests);
+    const cwd = process.cwd();
     const mouseFwd = fakeAddon.setMouseForwardCallback.mock.calls[0]?.[0];
     const frameFwd = fakeAddon.setFrameCommittedCallback.mock.calls[0]?.[0];
     const focusFwd =
@@ -504,10 +512,15 @@ describe("multi-window panel id scoping (#16 #30)", () => {
     mouseFwd?.(win.id, "5::terminal-2", 100, 200, "file:///tmp/notes.md");
     frameFwd?.(win.id, "5::terminal-6", 17, 4, 2, 3, 900, 600);
     focusFwd?.(win.id, "5::terminal-3");
-    pwdFwd?.(win.id, "5::terminal-4", "/some/path");
+    pwdFwd?.(win.id, "5::terminal-4", cwd);
     titleFwd?.(win.id, "5::terminal-5", "", "My Terminal");
 
-    await new Promise((resolve) => setImmediate(resolve));
+    await vi.waitFor(() =>
+      expect(win.webContents.send).toHaveBeenCalledWith(
+        "pier://terminal:cwd-changed",
+        { context: expect.objectContaining({ cwd }), panelId: "terminal-4" }
+      )
+    );
 
     expect(win.webContents.send).toHaveBeenCalledWith(
       "pier:terminal:request-context-menu",
@@ -521,13 +534,6 @@ describe("multi-window panel id scoping (#16 #30)", () => {
     expect(win.webContents.send).toHaveBeenCalledWith(
       "pier:terminal:focus-request",
       { panelId: "terminal-3" }
-    );
-    expect(win.webContents.send).toHaveBeenCalledWith(
-      "pier://terminal:cwd-changed",
-      {
-        context: expect.objectContaining({ cwd: "/some/path" }),
-        panelId: "terminal-4",
-      }
     );
     expect(win.webContents.send).toHaveBeenCalledWith(
       "pier://terminal:title-changed",
