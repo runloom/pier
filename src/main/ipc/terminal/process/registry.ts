@@ -1,8 +1,17 @@
+import type { CreateTerminalArgs } from "@shared/contracts/terminal.ts";
 import { fromNativePanelKey } from "../panel-id.ts";
+
+interface PendingTaskLaunch {
+  panelId?: string | undefined;
+  runId: string;
+  settle(panelId?: string): void;
+  taskId: string;
+}
 
 /** Physical surface/process receipts, not agent activity or task completion. */
 export interface NativeTerminalProcess {
   closed: boolean;
+  closeOnExit?: boolean;
   /** Explicit panel close: destroy the view; do not inject end copy or auto-close siblings. */
   closing?: boolean;
   created: boolean;
@@ -18,11 +27,26 @@ export interface NativeTerminalProcess {
   transferring?: boolean;
 }
 
+function nativeWindowId(key: string): string {
+  const separator = key.indexOf("::");
+  return separator < 0 ? "" : key.slice(0, separator);
+}
+
 export function createNativeProcessRegistry() {
   const current = new Map<string, NativeTerminalProcess>();
   // Kept independently of surface/session deletion, including window moves.
   const generations = new Map<string, number>();
   const createEpochs = new Map<string, number>();
+  // A new document in the same WebContents gets a different set of launches.
+  const renderers = new Map<string, Map<string, PendingTaskLaunch>>();
+  const rendererFor = (windowId: string) => {
+    let renderer = renderers.get(windowId);
+    if (!renderer) {
+      renderer = new Map();
+      renderers.set(windowId, renderer);
+    }
+    return renderer;
+  };
   const listeners = new Set<(process: NativeTerminalProcess) => void>();
   const emit = (process: NativeTerminalProcess) => {
     for (const listener of listeners) listener(process);
@@ -30,23 +54,78 @@ export function createNativeProcessRegistry() {
   const isCurrent = (process: NativeTerminalProcess) =>
     current.get(process.nativePanelId) === process;
 
+  const releaseRenderer = (windowId: number, closeCreated: boolean) => {
+    const id = String(windowId);
+    const renderer = renderers.get(id);
+    renderers.delete(id);
+    if (renderer) {
+      for (const launch of renderer.values()) launch.settle();
+    }
+    const prefix = `${id}::`;
+    for (const [key, process] of current) {
+      if (!key.startsWith(prefix) || process.closed) continue;
+      if (process.created && !closeCreated) continue;
+      process.closed = true;
+      emit(process);
+    }
+  };
+
   return {
     closeWindow(windowId: number): void {
-      const prefix = `${windowId}::`;
-      for (const key of new Set([...createEpochs.keys(), ...current.keys()])) {
-        if (!key.startsWith(prefix)) continue;
-        createEpochs.set(key, (createEpochs.get(key) ?? 0) + 1);
-        const process = current.get(key);
-        if (process && !process.closed) {
-          process.closed = true;
-          emit(process);
-        }
-      }
+      releaseRenderer(windowId, true);
     },
-    creationGuard(nativePanelId: string): () => boolean {
+    rendererGone(windowId: number): void {
+      releaseRenderer(windowId, false);
+    },
+    rendererGuard(windowId: string): () => boolean {
+      const renderer = rendererFor(windowId);
+      return () => renderers.get(windowId) === renderer;
+    },
+    watchTaskLaunch(
+      windowId: string,
+      launchId: string,
+      launch: PendingTaskLaunch
+    ): () => void {
+      const renderer = rendererFor(windowId);
+      renderer.set(launchId, launch);
+      return () => {
+        renderer.delete(launchId);
+      };
+    },
+    creationGuard(
+      nativePanelId: string,
+      request?: CreateTerminalArgs
+    ): () => boolean {
       const epoch = createEpochs.get(nativePanelId) ?? 0;
-      createEpochs.set(nativePanelId, epoch);
-      return () => (createEpochs.get(nativePanelId) ?? 0) === epoch;
+      const windowId = nativeWindowId(nativePanelId);
+      const renderer = rendererFor(windowId);
+      const { launchId, task, initialInput, panelId } = request ?? {};
+      return () => {
+        if (
+          renderers.get(windowId) !== renderer ||
+          (createEpochs.get(nativePanelId) ?? 0) !== epoch
+        )
+          return false;
+        // A fresh task command may only be injected by its pending launch. A
+        // duplicate create on the same live surface can still adopt it.
+        const launch = launchId && renderer.get(launchId);
+        if (launch)
+          return Boolean(
+            initialInput &&
+              task &&
+              launch.runId === task.runId &&
+              launch.taskId === task.taskId &&
+              (!launch.panelId || launch.panelId === panelId)
+          );
+        if (!(task && initialInput)) return true;
+        const process = current.get(nativePanelId);
+        return Boolean(
+          process?.created &&
+            !process.closed &&
+            process.launchId === launchId &&
+            process.lifecycleId === task.runId
+        );
+      };
     },
     cancelCreation(nativePanelId: string): void {
       createEpochs.set(
@@ -54,7 +133,7 @@ export function createNativeProcessRegistry() {
         (createEpochs.get(nativePanelId) ?? 0) + 1
       );
     },
-    list: () => [...current.values()],
+    values: () => current.values(),
     begin(
       nativePanelId: string,
       options: {
@@ -112,8 +191,22 @@ export function createNativeProcessRegistry() {
     },
     isCurrent,
     created(process: NativeTerminalProcess): void {
-      if (!isCurrent(process)) return;
+      if (!isCurrent(process) || process.closed) return;
       process.created = true;
+      const { launchId, nativePanelId } = process;
+      if (launchId) {
+        const launch = renderers
+          .get(nativeWindowId(nativePanelId))
+          ?.get(launchId);
+        const panelId = fromNativePanelKey(nativePanelId);
+        if (
+          launch &&
+          launch.runId === process.lifecycleId &&
+          (!launch.panelId || launch.panelId === panelId)
+        ) {
+          launch.settle(panelId);
+        }
+      }
       emit(process);
     },
     failed(process: NativeTerminalProcess, error: string): void {

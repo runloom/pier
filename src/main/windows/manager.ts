@@ -125,6 +125,10 @@ class WindowManager {
   }
 
   releaseRendererShow(windowId: string, reason: string): void {
+    const win = this.windows.get(windowId);
+    const context = win && findWindowContext(win);
+    // After the first attachment the journal owns any unfinished transfer.
+    if (context?.startup?.kind === reason) context.startup = undefined;
     this.rendererShowGates.get(windowId)?.releaseHold(reason);
   }
 
@@ -255,12 +259,9 @@ class WindowManager {
       rendererShowGate.holdUntilReleased("panel-transfer");
     }
     let rendererFailure: ReturnType<typeof installRendererFailureRecovery>;
-    const loadAppEntry = (options?: { rearmBoot?: boolean }): void => {
+    const loadAppEntry = (): void => {
       if (window.isDestroyed() || window.webContents.isDestroyed()) {
         return;
-      }
-      if (options?.rearmBoot !== false) {
-        rendererShowGate.rearmBoot();
       }
       const rendererUrl = process.env.ELECTRON_RENDERER_URL;
       if (isDev && rendererUrl) {
@@ -276,22 +277,26 @@ class WindowManager {
         });
     };
 
+    let documentActive = false;
+    const resetDocument = () => {
+      nativeTerminalProcesses.rendererGone(electronWindowId);
+      terminalFocusCoordinator.resetRenderer(window);
+      documentActive = false;
+    };
+    window.webContents.on("did-navigate", () => {
+      if (documentActive) resetDocument();
+      documentActive = true;
+    });
     rendererFailure = installRendererFailureRecovery({
       beforeLoadFailure: rendererShowGate.cancel,
       beforeRendererGone: () => {
         rendererShowGate.cancel();
-        terminalFocusCoordinator.clearWindow(electronWindowId);
-        try {
-          getTerminalAddon()?.closeAllTerminals(window.getNativeWindowHandle());
-          nativeTerminalProcesses.closeWindow(electronWindowId);
-        } catch {
-          // ignore: window 即将销毁/已销毁
-        }
+        resetDocument();
       },
       isContentVisible: () => rendererShowGate.hasShown(),
       isQuitting: () => this.isDestroyingAllForQuit,
-      reloadAppEntry: () =>
-        loadAppEntry({ rearmBoot: !rendererShowGate.hasShown() }),
+      rearmBoot: rendererShowGate.rearmBoot,
+      reloadAppEntry: loadAppEntry,
       window,
     });
     if (isMac) {
@@ -324,11 +329,6 @@ class WindowManager {
 
     guardWindowPageTitle(window);
     window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
-    // will-navigate deny + pier-recovery:// is installed inside
-    // installRendererFailureRecovery (installRendererNavigationGuard).
-
-    // Production also gets ⌘⌥I / Ctrl+Alt+I detached DevTools for field
-    // diagnosis when a window is unresponsive or partially broken.
     installDetachedDevToolsHandlers(window, () => {
       terminalFocusCoordinator.setWindowFocused(window, true, "window-focus");
       sendWindowFocusChanged(window, true);
@@ -380,9 +380,7 @@ class WindowManager {
       this.rendererShowGates.delete(id);
       const transferDestroy = this.transferDestroyIds.delete(id);
       terminalFocusCoordinator.clearWindow(electronWindowId);
-      // 整窗关闭绕过 renderer 逐 panel 关闭 IPC——在此兜底清理 agent 会话,
-      // 否则条目永久残留（幽灵 TitleBar 计数）。BaseWindow 不触发
-      // app "browser-window-created"/BrowserWindow 事件, 只能挂在这里。
+      // 整窗关闭绕过逐 panel 关闭 IPC，需按窗清理 agent 会话。
       if (!transferDestroy) {
         foregroundActivityService.windowClosed(String(electronWindowId));
       }
@@ -414,8 +412,7 @@ class WindowManager {
       }
     });
 
-    // First load: show-gate already armed boot listeners in createRendererShowGate.
-    loadAppEntry({ rearmBoot: false });
+    loadAppEntry();
 
     this.windows.set(id, window);
     bindWindowOsTitleHost(this.windows, (windowId) => this.get(windowId));

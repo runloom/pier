@@ -5,6 +5,7 @@ import { createClientRegistry } from "@main/app-core/client-registry.ts";
 import type { PierCoreServices } from "@main/app-core/command-router.ts";
 import { createCommandRouter } from "@main/app-core/command-router.ts";
 import { PluginDisableTransitionCoordinator } from "@main/app-core/plugin-disable-transition.ts";
+import { nativeTerminalProcesses } from "@main/ipc/terminal/process/registry.ts";
 import { createFileService } from "@main/services/files/service.ts";
 import { GitExecError } from "@main/services/git/exec.ts";
 import { createGitService } from "@main/services/git/service.ts";
@@ -16,6 +17,7 @@ import type {
   ProcessEnvironmentResolveRequest,
   ProcessEnvironmentResolveResult,
 } from "@main/services/process-environment-service.ts";
+import { createRendererCommandService } from "@main/services/renderer-command-service.ts";
 import { createTaskService } from "@main/services/tasks/service.ts";
 import { agentTabIconId } from "@shared/contracts/agent/session.ts";
 import { fileWriteCommitReceiptStorageKey } from "@shared/contracts/file.ts";
@@ -28,7 +30,11 @@ import type {
   PluginRegistryEntry,
   PluginSourceKind,
 } from "@shared/contracts/plugin.ts";
-import type { TaskListResult } from "@shared/contracts/tasks.ts";
+import type { RendererCommandEnvelope } from "@shared/contracts/renderer-command.ts";
+import {
+  isPanelTaskLive,
+  type TaskListResult,
+} from "@shared/contracts/tasks.ts";
 import {
   type LogRecord,
   resetDefaultLogSinkForTests,
@@ -2298,6 +2304,156 @@ describe("createCommandRouter", () => {
       type: "terminal.open",
       windowId: "main",
     });
+  });
+
+  it("does not send a task to a replacement document after environment resolution", async () => {
+    const fakeServices = services();
+    fakeServices.window.list = () => [
+      {
+        focused: true,
+        id: "main",
+        recordId: "record",
+        electronWindowId: "703",
+      },
+    ];
+    const send = vi.spyOn(fakeServices.rendererCommand, "execute");
+    const discard = vi.spyOn(fakeServices.terminalLaunches, "discard");
+    const resolve = fakeServices.processEnvironment.resolve;
+    fakeServices.processEnvironment.resolve = async (request) => {
+      nativeTerminalProcesses.rendererGone(703);
+      return await resolve(request);
+    };
+    const router = createCommandRouter({
+      clients: registryWith(desktopClient),
+      services: fakeServices,
+    });
+    await expect(
+      router.execute({
+        clientId: "desktop-1",
+        command: {
+          projectRootPath: process.cwd(),
+          taskId: "package-script:test",
+          type: "run.spawn",
+          windowId: "main",
+        },
+        protocolVersion: 1,
+        requestId: "req-preflight-lost",
+      })
+    ).resolves.toMatchObject({
+      ok: false,
+      error: { code: "platform_unavailable" },
+    });
+    expect(send).not.toHaveBeenCalled();
+    expect(discard).toHaveBeenCalledWith("launch-1");
+    expect(fakeServices.tasks.runsSnapshot("main").runs).toEqual({});
+    fakeServices.tasks.dispose();
+  });
+
+  it.each([
+    "before",
+    "after",
+  ] as const)("keeps task ownership correct when the renderer disappears %s native creation", async (when) => {
+    const fakeServices = services([]);
+    const sent = Promise.withResolvers<RendererCommandEnvelope>();
+    const send = vi.fn((envelope: RendererCommandEnvelope) => {
+      sent.resolve(envelope);
+      return 709;
+    });
+    fakeServices.window.list = () => [
+      {
+        focused: true,
+        id: "main",
+        recordId: "record",
+        electronWindowId: "701",
+      },
+    ];
+    fakeServices.rendererCommand = createRendererCommandService({
+      host: { send },
+    });
+    const router = createCommandRouter({
+      clients: registryWith(desktopClient),
+      services: fakeServices,
+    });
+    try {
+      const spawn = router.execute({
+        clientId: "desktop-1",
+        command: {
+          projectRootPath: process.cwd(),
+          taskId: "package-script:test",
+          type: "run.spawn",
+          windowId: "main",
+          terminalPanelId: "reuse",
+        },
+        protocolVersion: 1,
+        requestId: "req-launch-lost",
+      });
+      const { command, requestId } = await sent.promise;
+      if (command.type !== "terminal.open" || !command.task)
+        throw new Error("expected a task launch");
+      const { runId } = command.task;
+      const receipt = { launchId: command.launchId, lifecycleId: runId };
+      const live = () =>
+        isPanelTaskLive(
+          fakeServices.tasks.runsSnapshot("main"),
+          "reuse",
+          "main"
+        );
+      nativeTerminalProcesses.created(
+        nativeTerminalProcesses.begin("709::reuse", receipt)
+      );
+      nativeTerminalProcesses.created(
+        nativeTerminalProcesses.begin("701::other", receipt)
+      );
+      nativeTerminalProcesses.created(
+        nativeTerminalProcesses.begin("701::reuse", {
+          ...receipt,
+          launchId: "stale",
+        })
+      );
+      nativeTerminalProcesses.created(
+        nativeTerminalProcesses.begin("701::reuse", {
+          ...receipt,
+          lifecycleId: "previous",
+        })
+      );
+      const processReceipt = nativeTerminalProcesses.begin(
+        "701::reuse",
+        receipt
+      );
+      expect(live()).toBe(false);
+      if (when === "after") nativeTerminalProcesses.created(processReceipt);
+      nativeTerminalProcesses.rendererGone(701);
+      expect(live()).toBe(when === "after");
+      fakeServices.rendererCommand.resolve(
+        {
+          ok: false,
+          requestId,
+          error: { code: "not_found", message: "late reply" },
+        },
+        709
+      );
+      if (when === "before") {
+        await expect(spawn).resolves.toMatchObject({
+          ok: false,
+          error: { code: "platform_unavailable" },
+        });
+        expect(fakeServices.tasks.statusRun(runId)).toBeNull();
+        expect(processReceipt.closed).toBe(true);
+      } else {
+        await expect(spawn).resolves.toMatchObject({
+          ok: true,
+          data: { runId, panelIds: ["reuse"], status: "started" },
+        });
+        await expect(
+          fakeServices.tasks.completePanel("reuse", 0, "main", runId)
+        ).resolves.toMatchObject({ status: "succeeded" });
+      }
+      expect(send).toHaveBeenCalledTimes(1);
+    } finally {
+      nativeTerminalProcesses.closeWindow(701);
+      nativeTerminalProcesses.closeWindow(709);
+      fakeServices.tasks.dispose();
+    }
   });
 
   it("run.spawn 透传 terminal.open 的稳定错误码", async () => {

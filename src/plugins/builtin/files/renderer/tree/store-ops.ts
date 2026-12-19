@@ -4,7 +4,11 @@ import type { FileEntry } from "@shared/contracts/file.ts";
 export function entriesByPath(
   entries: readonly FileEntry[]
 ): Map<string, FileEntry> {
-  return new Map(entries.map((entry) => [entry.path, entry]));
+  const result = new Map<string, FileEntry>();
+  for (const entry of entries) {
+    result.set(entry.path, entry);
+  }
+  return result;
 }
 
 function sameFileEntry(left: FileEntry, right: FileEntry): boolean {
@@ -53,12 +57,27 @@ export function parentDirectoryPath(path: string): string | null {
   return slashIndex < 0 ? null : path.slice(0, slashIndex);
 }
 
-function hasDescendantEntry(
-  entries: ReadonlyMap<string, FileEntry>,
+export function hasAncestorInSet(
+  path: string,
+  paths: ReadonlySet<string>
+): boolean {
+  let parent = parentDirectoryPath(path);
+  while (parent !== null) {
+    if (paths.has(parent)) {
+      return true;
+    }
+    parent = parentDirectoryPath(parent);
+  }
+  return false;
+}
+
+export function hasDescendantEntry(
+  entries: ReadonlyMap<string, FileEntry> | ReadonlySet<string>,
   directoryPath: string
 ): boolean {
+  const prefix = directoryPath === "" ? "" : `${directoryPath}/`;
   for (const entryPath of entries.keys()) {
-    if (isDirectoryDescendant(entryPath, directoryPath)) {
+    if (entryPath.startsWith(prefix)) {
       return true;
     }
   }
@@ -68,19 +87,24 @@ function hasDescendantEntry(
 /**
  * 单次遍历判断多个目录是否已有后代条目。
  *
- * `loadFilesTreeDirectoryBranch` / `ensureAncestorDirectoryEntries` 原先对每个
- * 待判目录各扫一遍全表，展开深目录时是 O(目录数 × 条目数)。这里把待判目录放进
- * 集合，一次遍历就够：命中的祖先路径逐级前缀剥离后标记。
+ * 展开时检查已加载祖先，批量删除时检查受影响的父目录及在途请求。
+ * 把待判目录放进集合，沿每条路径逐级标记命中的祖先。
  */
 export function directoriesWithDescendantEntries(
-  entries: ReadonlyMap<string, FileEntry>,
+  entries: ReadonlyMap<string, FileEntry> | ReadonlySet<string>,
   directoryPaths: Iterable<string>
 ): Set<string> {
   const pending = new Set(directoryPaths);
-  const found = new Set<string>();
-  if (pending.size === 0) {
-    return found;
+  if (pending.size <= 1) {
+    // 单个父目录只需比较一次前缀，避免逐层切割所有无关路径。
+    for (const path of pending) {
+      if (!hasDescendantEntry(entries, path)) {
+        pending.delete(path);
+      }
+    }
+    return pending;
   }
+  const found = new Set<string>();
   // 根目录 "" 的语义是「有任意条目」；空树时不算有后代。
   if (pending.has("")) {
     pending.delete("");
@@ -118,27 +142,25 @@ function directChildPathWithinDirectory(
   if (!isDirectoryDescendant(entryPath, directoryPath)) {
     return null;
   }
-  if (directoryPath === "") {
-    return entryPath.split("/").at(0) ?? null;
-  }
-  const childName = entryPath
-    .slice(directoryPath.length + 1)
-    .split("/")
-    .at(0);
-  return childName ? `${directoryPath}/${childName}` : null;
+  const start = directoryPath === "" ? 0 : directoryPath.length + 1;
+  const slash = entryPath.indexOf("/", start);
+  return slash < 0 ? entryPath : entryPath.slice(0, slash);
 }
 
 function shouldRemoveEntryOnDirectoryMerge(
   entryPath: string,
+  branchRoot: string,
   directoryPath: string,
   loadedEntriesByPath: ReadonlyMap<string, FileEntry>
 ): boolean {
   if (
-    !isDirectoryDescendant(entryPath, directoryPath) ||
+    !isDirectoryDescendant(entryPath, branchRoot) ||
     loadedEntriesByPath.has(entryPath)
   ) {
     return false;
   }
+  // 紧凑链中间每层只有下一层这一个孩子。旧的旁支都应移除，只有末层
+  // listing 中仍是目录的孩子才能保留其已展开的子树。
   const directChildPath = directChildPathWithinDirectory(
     directoryPath,
     entryPath
@@ -200,7 +222,8 @@ export function mergeDirectoryEntries(
   previousEntries: ReadonlyMap<string, FileEntry>,
   directoryPath: string,
   loadedEntries: readonly FileEntry[],
-  retainPaths?: ReadonlySet<string>
+  retainPaths?: ReadonlySet<string>,
+  branchRoot = directoryPath
 ): ReadonlyMap<string, FileEntry> {
   const loadedEntriesByPath = entriesByPath(loadedEntries);
   let nextEntries: Map<string, FileEntry> | null = null;
@@ -211,6 +234,7 @@ export function mergeDirectoryEntries(
     if (
       shouldRemoveEntryOnDirectoryMerge(
         entryPath,
+        branchRoot,
         directoryPath,
         loadedEntriesByPath
       )
@@ -244,32 +268,48 @@ export function addEntry(
   return new Map(previousEntries).set(entry.path, entry);
 }
 
-export function removeEntrySubtree(
-  previousEntries: ReadonlyMap<string, FileEntry>,
-  path: string
-): ReadonlyMap<string, FileEntry> {
-  let nextEntries: Map<string, FileEntry> | null = null;
-  for (const entryPath of previousEntries.keys()) {
-    if (isSamePathOrDescendant(entryPath, path)) {
-      nextEntries ??= new Map(previousEntries);
-      nextEntries.delete(entryPath);
+function removeSubtrees<T>(
+  previous: ReadonlyMap<string, T>,
+  paths: ReadonlySet<string>
+): Map<string, T> | undefined {
+  let next: Map<string, T> | undefined;
+  const single = paths.size === 1 ? paths.values().next().value : undefined;
+  for (const path of previous.keys()) {
+    const removed =
+      single === undefined
+        ? paths.has(path) || hasAncestorInSet(path, paths)
+        : isSamePathOrDescendant(path, single);
+    if (removed) {
+      next ??= new Map(previous);
+      next.delete(path);
     }
   }
-  return nextEntries ?? previousEntries;
+  return next;
 }
 
-export function removeDirectoryStatesSubtree(
-  previousStates: ReadonlyMap<string, PierDirectoryLoadState>,
-  path: string
-): ReadonlyMap<string, PierDirectoryLoadState> {
-  let nextStates: Map<string, PierDirectoryLoadState> | null = null;
-  for (const statePath of previousStates.keys()) {
-    if (isSamePathOrDescendant(statePath, path)) {
-      nextStates ??= new Map(previousStates);
-      nextStates.delete(statePath);
+/** 整批删除共享一份副本，只在最终条目集合上判断各父目录是否已空。 */
+export function removeEntrySubtrees(
+  entries: ReadonlyMap<string, FileEntry>,
+  states: ReadonlyMap<string, PierDirectoryLoadState>,
+  paths: ReadonlySet<string>
+) {
+  const entriesByPath = removeSubtrees(entries, paths) ?? entries;
+  let nextStates = removeSubtrees(states, paths);
+  const parents = new Set<string>();
+  for (const path of paths) {
+    const parent = parentDirectoryPath(path);
+    if (parent !== null && (nextStates ?? states).get(parent) === "loaded") {
+      parents.add(parent);
     }
   }
-  return nextStates ?? previousStates;
+  const populated = directoriesWithDescendantEntries(entriesByPath, parents);
+  for (const parent of parents) {
+    if (!populated.has(parent)) {
+      nextStates ??= new Map(states);
+      nextStates.set(parent, "empty");
+    }
+  }
+  return { directoryStatesByPath: nextStates ?? states, entriesByPath };
 }
 
 export function moveEntrySubtree(

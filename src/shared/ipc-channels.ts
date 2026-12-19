@@ -106,6 +106,9 @@ export const PIER = {
    * main 落 diagnostics JSONL 并保留每窗环形缓冲，unresponsive 时一并带出。
    */
   RENDERER_HANG_BREADCRUMB: "pier://renderer:hang-breadcrumb",
+  // 主进程向当前文档发探测，preload 在同一 JS 主线程上应答。
+  RENDERER_PING: "pier://renderer:ping",
+  RENDERER_PONG: "pier://renderer:pong",
   HOST_CATALOG_SNAPSHOT: "pier://host-catalog:snapshot",
   HOST_CATALOG_ENSURE_FRESH: "pier://host-catalog:ensureFresh",
 } as const;

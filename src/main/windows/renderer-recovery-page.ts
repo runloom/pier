@@ -3,11 +3,7 @@ import type { WebContents } from "electron";
 export const PIER_RECOVERY_RELOAD_URL = "pier-recovery://reload/";
 export const PIER_RECOVERY_CLOSE_URL = "pier-recovery://close/";
 
-export type RendererRecoveryKind =
-  | "crash"
-  | "unresponsive"
-  | "load"
-  | "preload";
+export type RendererRecoveryKind = "crash" | "load" | "preload";
 
 export interface RendererRecoveryCopy {
   closeLabel: string;
@@ -50,7 +46,6 @@ export function buildRendererRecoveryCopy(input: {
       crash: "界面进程意外退出。",
       load: "界面资源加载失败。",
       preload: "安全桥接脚本加载失败。",
-      unresponsive: "界面长时间无响应。",
     };
     return {
       closeLabel: "关闭窗口",
@@ -64,7 +59,6 @@ export function buildRendererRecoveryCopy(input: {
     crash: "The interface process exited unexpectedly.",
     load: "The interface resources failed to load.",
     preload: "The secure preload bridge failed to load.",
-    unresponsive: "The interface stopped responding.",
   };
   return {
     closeLabel: "Close window",

@@ -195,6 +195,27 @@ function findView(parent: HTMLElement): EditorView {
 }
 
 describe("FileEditorViewSession scroll restore", () => {
+  it("applies a disk replacement received while detached even when the snapshot was already synchronized", () => {
+    const session = new FileEditorViewSession({
+      documentId: document.id,
+      editorSessionId: "disk-while-hidden",
+      editorPrefs: initialPrefs,
+      minimapEnabled: true,
+      onChange: vi.fn(),
+      presentation: { ...viewPresentationDefaults, ariaLabel: "File editor" },
+    });
+    const parent = documentNode();
+    try {
+      session.mount(parent, document);
+      session.detach(parent);
+      const next = { ...document, currentContents: "const latest = 42;" };
+      session.syncDocument(next);
+      session.mount(parent, next);
+      expect(findView(parent).state.doc.toString()).toBe(next.currentContents);
+    } finally {
+      session.dispose();
+    }
+  });
   it("does not restore a transient change widget after detach precedes parent cleanup", () => {
     const session = new FileEditorViewSession({
       documentId: document.id,

@@ -1,6 +1,6 @@
 import { createLogger } from "@shared/logger.ts";
 import { app, dialog, type WebContents } from "electron";
-import type { AppWindow } from "./app-window.ts";
+import { type AppWindow, unavailableWorkspaces } from "./app-window.ts";
 import {
   collectRendererFailureDiagnostics,
   createRendererFailureIncidentTracker,
@@ -17,6 +17,7 @@ import {
   attachRendererHangDebugger,
   type RendererHangStackCapture,
 } from "./renderer-hang-debugger.ts";
+import { installRendererLiveness } from "./renderer-liveness.ts";
 import {
   buildRendererRecoveryCopy,
   isRendererRecoveryCloseUrl,
@@ -70,6 +71,7 @@ interface InstallRendererFailureRecoveryArgs {
   ): Promise<RendererHangStackCapture>;
   isContentVisible(): boolean;
   isQuitting(): boolean;
+  rearmBoot(): void;
   /** Load the real app entry (not recovery data URL / not bare reload). */
   reloadAppEntry(): void;
   window: AppWindow;
@@ -149,13 +151,12 @@ function createRendererFailureRecovery(
         if (response === 0) {
           reloadAppEntry();
         } else {
-          window.destroy();
+          window.close();
         }
       })
       .catch((error: unknown) => {
         promptPending = false;
-        console.error("[renderer-failure-feedback] failed:", error);
-        if (!window.isDestroyed()) window.destroy();
+        log.error("renderer-failure-feedback-failed", { error });
       });
   };
 
@@ -179,6 +180,7 @@ function createRendererFailureRecovery(
       return;
     }
 
+    unavailableWorkspaces.add(window);
     // load/preload are shared product-bundle failures — keep multi-window
     // coalesced native prompt so one decision retries all affected shells.
     if (failure.kind === "load" || failure.kind === "preload") {
@@ -268,9 +270,15 @@ export function installRendererFailureRecovery({
   captureHangStack,
   isContentVisible,
   isQuitting,
-  reloadAppEntry,
+  rearmBoot,
+  reloadAppEntry: load,
   window,
 }: InstallRendererFailureRecoveryArgs): RendererFailureRecovery {
+  const reloadAppEntry = () => {
+    if (window.isDestroyed() || isQuitting()) return;
+    rearmBoot();
+    load();
+  };
   const recovery = createRendererFailureRecovery(
     window,
     isQuitting,
@@ -290,7 +298,7 @@ export function installRendererFailureRecovery({
     onRecoveryClose: () => {
       if (!(window.isDestroyed() || isQuitting())) {
         log.info("recovery-close-via-guard", { windowId: window.id });
-        window.destroy();
+        window.close();
       }
     },
     onRecoveryReload: () => {
@@ -326,7 +334,24 @@ export function installRendererFailureRecovery({
       });
     }
   );
+  const liveness = installRendererLiveness({
+    isContentVisible: () =>
+      isContentVisible() && !unavailableWorkspaces.has(window),
+    isQuitting,
+    rearmBoot,
+    window,
+    ...createUnresponsiveHandler({
+      captureHangSample,
+      ...(captureHangStack === undefined ? {} : { captureHangStack }),
+      incidents,
+      log,
+      snapshotFor,
+      window,
+    }),
+  });
   window.webContents.on("render-process-gone", (_event, details) => {
+    liveness.stop();
+    unavailableWorkspaces.add(window);
     beforeRendererGone();
     const gone: RendererProcessGoneDetails = {
       exitCode: details.exitCode,
@@ -346,6 +371,11 @@ export function installRendererFailureRecovery({
     if (gone.reason === "clean-exit" || quitting || windowDestroyed) {
       return;
     }
+    if (incident.forceCrashed) {
+      // The native sheet has already obtained explicit permission to reload.
+      reloadAppEntry();
+      return;
+    }
     recovery.report({
       detail: formatRendererCrashDetail({
         diagnosticsDir: snapshot.diagnosticsDir,
@@ -355,25 +385,8 @@ export function installRendererFailureRecovery({
         reason: gone.reason,
       }),
       incidentId: incident.incidentId,
-      kind: incident.forceCrashed ? "unresponsive" : "crash",
+      kind: "crash",
     });
-  });
-  const unresponsive = createUnresponsiveHandler({
-    ...(captureHangSample === undefined ? {} : { captureHangSample }),
-    ...(captureHangStack === undefined ? {} : { captureHangStack }),
-    incidents,
-    isQuitting,
-    log,
-    recovery,
-    snapshotFor,
-    window,
-  });
-  window.webContents.on("unresponsive", () => {
-    unresponsive.handle();
-  });
-  window.webContents.on("responsive", () => {
-    unresponsive.noteResponsive();
-    log.info("renderer-responsive", { windowId: window.id });
   });
   window.webContents.on("preload-error", (_event, preloadPath, error) => {
     if (isQuitting() || window.isDestroyed()) return;

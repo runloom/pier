@@ -181,11 +181,20 @@ export class FileDocumentLifecycle {
   acquirePanel(panelId: string, source: FilesDocumentPanelSource): () => void {
     this.#restoreSuppression.allow(this.documentId(source));
     const document = this.ensureDocument(source);
-    return this.#panels.acquire({
+    const release = this.#panels.acquire({
       documentId: document?.id ?? this.documentId(source),
       panelId,
       source,
     });
+    // Activity releases hidden panels. Check for missed changes after resubscribing.
+    if (
+      !this.#suspending &&
+      document?.loadState === "loaded" &&
+      source.kind === "disk"
+    ) {
+      this.#reconciler.reconcileSoon(document.id);
+    }
+    return release;
   }
   closePanel(input: {
     hasOtherOpenInstance: boolean;
@@ -407,9 +416,7 @@ export class FileDocumentLifecycle {
   }
 
   dispose(options: { clearDocuments?: boolean } = {}): void {
-    if (this.#disposed) {
-      return;
-    }
+    if (this.#disposed) return;
     this.#disposed = true;
     this.#configurationDispose?.();
     this.#configurationDispose = null;
@@ -421,9 +428,7 @@ export class FileDocumentLifecycle {
     this.#loader.dispose();
     this.#saver.dispose();
     this.#restoreSuppression.clear();
-    if (options.clearDocuments) {
-      clearFilesDocumentStore({ persisted: false });
-    }
+    if (options.clearDocuments) clearFilesDocumentStore({ persisted: false });
   }
 
   #handleDocumentStoreChange(): void {

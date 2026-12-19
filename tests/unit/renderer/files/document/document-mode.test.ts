@@ -138,6 +138,36 @@ describe("document language and save format", () => {
     expect(reloaded.currentContents).toBe("hello\n");
   });
 
+  it("keeps the old write revision when a moved file diverges from local edits", () => {
+    const loaded = withDocumentPathReconciled(
+      createDiskDocumentRecord({
+        draft: null,
+        id: "notes",
+        path: "notes.txt",
+        root: "/repo",
+      }),
+      textReadResult()
+    );
+    const moved = withDocumentPathReconciled(
+      withDocumentContents(loaded, "my local edits"),
+      textReadResult({
+        canonicalPath: "moved.txt",
+        contents: "other changes",
+        mtimeMs: 2,
+        path: "moved.txt",
+        revision: "rev-2",
+        size: 13,
+      })
+    );
+    expect(moved).toMatchObject({
+      canonicalPath: "moved.txt",
+      conflictDiskContents: "other changes",
+      currentContents: "my local edits",
+      diskConflict: true,
+      revision: "rev-1",
+    });
+  });
+
   it("keeps a picked disk language across a live-modules language refresh", () => {
     const loaded = withDocumentPathReconciled(
       createDiskDocumentRecord({

@@ -1,11 +1,18 @@
 import type { RendererPluginContext } from "@plugins/api/renderer.ts";
-import type { FileWatchEvent } from "@shared/contracts/file/watch.ts";
+import type {
+  FileWatchCoverage,
+  FileWatchEvent,
+} from "@shared/contracts/file/watch.ts";
 
 type FilesApi = RendererPluginContext["files"];
 
 interface RootWatchEntry {
-  dispose: () => void;
-  listeners: Set<(event: FileWatchEvent) => void>;
+  coverage: FileWatchCoverage | null;
+  dispose?: () => void;
+  listeners: Set<{
+    listener: (event: FileWatchEvent) => void;
+    onCoverage: ((coverage: FileWatchCoverage | null) => void) | undefined;
+  }>;
 }
 
 const TRAILING_SLASHES_PATTERN = /\/+$/;
@@ -26,7 +33,8 @@ export class FilesWatchHub {
 
   subscribe(
     root: string,
-    listener: (event: FileWatchEvent) => void
+    listener: (event: FileWatchEvent) => void,
+    onCoverage?: (coverage: FileWatchCoverage | null) => void
   ): () => void {
     if (this.#disposed) {
       return () => undefined;
@@ -35,22 +43,32 @@ export class FilesWatchHub {
     const key = normalizeRoot(root);
     let entry = this.#roots.get(key);
     if (!entry) {
-      const listeners = new Set<(event: FileWatchEvent) => void>();
-      let dispose: () => void = () => undefined;
+      const current: RootWatchEntry = { coverage: null, listeners: new Set() };
       try {
-        dispose = this.#files.watch(root, (event) => {
-          for (const currentListener of [...listeners]) {
-            currentListener(event);
+        current.dispose = this.#files.watch(root, (event) => {
+          if (event.coverage !== undefined) {
+            current.coverage = event.coverage;
+          }
+          for (const subscriber of [...current.listeners]) {
+            if (event.coverage !== undefined) {
+              subscriber.onCoverage?.(event.coverage);
+            }
+            if (event.changes.length > 0) {
+              subscriber.listener(event);
+            }
           }
         });
       } catch (error) {
         console.error("[files] file watch unavailable:", error);
       }
-      entry = { dispose, listeners };
+      entry = current;
       this.#roots.set(key, entry);
     }
 
-    entry.listeners.add(listener);
+    const subscriber = { listener, onCoverage };
+    entry.listeners.add(subscriber);
+    // 编辑器可能早于目录树订阅。只回放监听状态，不重发文件变更。
+    onCoverage?.(entry.coverage);
     let active = true;
     return () => {
       if (!active) {
@@ -61,9 +79,9 @@ export class FilesWatchHub {
       if (!current) {
         return;
       }
-      current.listeners.delete(listener);
+      current.listeners.delete(subscriber);
       if (current.listeners.size === 0) {
-        current.dispose();
+        current.dispose?.();
         this.#roots.delete(key);
       }
     };
@@ -75,7 +93,7 @@ export class FilesWatchHub {
     }
     this.#disposed = true;
     for (const entry of this.#roots.values()) {
-      entry.dispose();
+      entry.dispose?.();
       entry.listeners.clear();
     }
     this.#roots.clear();

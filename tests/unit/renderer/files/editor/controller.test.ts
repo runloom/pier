@@ -1,5 +1,6 @@
 import type { RendererPluginContext } from "@plugins/api/renderer.ts";
 import { flushFilesDraftWrites } from "@plugins/builtin/files/renderer/document/drafts.ts";
+import { OPEN_DOCUMENT_RECONCILE_INTERVAL_MS } from "@plugins/builtin/files/renderer/document/open-reconcile.ts";
 import {
   clearFilesDocumentStore,
   getDocument,
@@ -622,6 +623,176 @@ describe("FileEditorController", () => {
     release();
     harness.controller.dispose();
     harness.watchHub.dispose();
+  });
+
+  it("rechecks an inactive tab on return and protects edits across a second missed disk change", async () => {
+    const harness = createHarness();
+    await harness.controller.initialize();
+    const id = harness.controller.documentId(SOURCE);
+    const acquire = () => harness.controller.acquirePanel("panel", SOURCE);
+    let release = acquire();
+    try {
+      await flushPromises();
+      release();
+      harness.setDisk("# Updated\n", 20);
+      release = acquire();
+      await vi.waitFor(() =>
+        expect(getDocument(id)?.currentContents).toBe("# Updated\n")
+      );
+      updateDocumentContents(id, "local edit");
+      release();
+      harness.setDisk("changed in background", 30);
+      release = acquire();
+      await vi.waitFor(() =>
+        expect(getDocument(id)).toMatchObject({
+          currentContents: "local edit",
+          diskConflict: true,
+          conflictDiskContents: "changed in background",
+        })
+      );
+    } finally {
+      release();
+      harness.controller.dispose();
+      harness.watchHub.dispose();
+    }
+  });
+
+  it.each([
+    "return",
+    "focus",
+    "interval",
+  ])("detects recreation on %s even with the original fingerprint", async (trigger) => {
+    vi.useFakeTimers();
+    const harness = createHarness({ autoSave: true });
+    await harness.controller.initialize();
+    const id = harness.controller.documentId(SOURCE);
+    const acquire = () => harness.controller.acquirePanel("panel", SOURCE);
+    let release = acquire();
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      release();
+      const missing = {
+        ...SOURCE,
+        exists: false,
+        isDirectory: false,
+        mtimeMs: 0,
+        size: 0,
+      };
+      harness.stat.mockResolvedValueOnce(missing);
+      harness.readDocument.mockRejectedValueOnce(
+        Object.assign(new Error("Missing"), { code: "not_found" })
+      );
+      release = acquire();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(getDocument(id)).toMatchObject({
+        deletedOnDisk: true,
+        revision: null,
+      });
+      if (trigger === "focus") {
+        updateDocumentContents(id, "local edit");
+      }
+      harness.stat.mockResolvedValueOnce(missing);
+      await vi.advanceTimersByTimeAsync(OPEN_DOCUMENT_RECONCILE_INTERVAL_MS);
+      expect(harness.writeDocument).not.toHaveBeenCalled();
+      expect(harness.readDocument).toHaveBeenCalledTimes(2);
+
+      if (trigger === "return") {
+        release();
+      }
+      harness.setDisk("# Revised\n", 1);
+      if (trigger === "return") {
+        release = acquire();
+      } else if (trigger === "focus") {
+        window.dispatchEvent(new Event("focus"));
+      }
+      await vi.advanceTimersByTimeAsync(
+        trigger === "interval" ? OPEN_DOCUMENT_RECONCILE_INTERVAL_MS : 0
+      );
+      expect(getDocument(id)).toMatchObject({
+        conflictDiskContents: trigger === "focus" ? "# Revised\n" : null,
+        currentContents: trigger === "focus" ? "local edit" : "# Revised\n",
+        deletedOnDisk: false,
+        dirty: trigger === "focus",
+        diskConflict: trigger === "focus",
+        hasBackingStore: true,
+        revision: trigger === "focus" ? null : "revision-1",
+      });
+      await vi.advanceTimersByTimeAsync(OPEN_DOCUMENT_RECONCILE_INTERVAL_MS);
+      expect(harness.readDocument).toHaveBeenCalledTimes(3);
+      expect(harness.writeDocument).not.toHaveBeenCalled();
+    } finally {
+      release();
+      harness.controller.dispose();
+      harness.watchHub.dispose();
+    }
+  });
+
+  it("remembers Keep Mine across tab and focus changes without changing the write revision", async () => {
+    vi.useFakeTimers();
+    const harness = createHarness();
+    await harness.controller.initialize();
+    const id = harness.controller.documentId(SOURCE);
+    let release = harness.controller.acquirePanel("panel", SOURCE);
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      updateDocumentContents(id, "local edit");
+      release();
+      harness.setDisk("first conflict", 20);
+      release = harness.controller.acquirePanel("panel", SOURCE);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(getDocument(id)?.conflictDiskContents).toBe("first conflict");
+      window.dispatchEvent(new Event("focus"));
+      await vi.advanceTimersByTimeAsync(0);
+      harness.controller.dismissDocumentDiskConflict(id);
+      release();
+      release = harness.controller.acquirePanel("panel", SOURCE);
+      await vi.advanceTimersByTimeAsync(OPEN_DOCUMENT_RECONCILE_INTERVAL_MS);
+      expect(harness.readDocument).toHaveBeenCalledTimes(2);
+
+      harness.watchEvent({
+        changes: [{ kind: "changed", path: SOURCE.path }],
+        root: ROOT,
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(getDocument(id)).toMatchObject({
+        conflictDiskContents: null,
+        currentContents: "local edit",
+        dirty: true,
+        diskConflict: false,
+        savedContents: "# Initial\n",
+      });
+      harness.writeDocument.mockResolvedValueOnce({
+        kind: "conflict",
+        reason: "revision-mismatch",
+      });
+      await harness.controller.saveDocument(id, "panel", "none");
+      expect(harness.writeDocument).toHaveBeenCalledWith(
+        expect.objectContaining({
+          expected: { kind: "revision", revision: "revision-1" },
+        })
+      );
+      harness.setDisk("later conflict", 21);
+      window.dispatchEvent(new Event("focus"));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(getDocument(id)).toMatchObject({
+        conflictDiskContents: "later conflict",
+        currentContents: "local edit",
+        diskConflict: true,
+      });
+      harness.controller.dismissDocumentDiskConflict(id);
+      updateDocumentContents(id, "# Initial\n");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(getDocument(id)).toMatchObject({
+        currentContents: "later conflict",
+        dirty: false,
+        diskConflict: false,
+        revision: "revision-21",
+      });
+    } finally {
+      release();
+      harness.controller.dispose();
+      harness.watchHub.dispose();
+    }
   });
 
   it("coalesces document loading, root watching, and auto-save across panels", async () => {

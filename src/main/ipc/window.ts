@@ -11,8 +11,11 @@ import { parseRendererRuntimeFailureReport } from "@shared/contracts/renderer-ru
 import { PIER } from "@shared/ipc-channels.ts";
 import { createLogger } from "@shared/logger.ts";
 import type { IpcMain } from "electron";
+import { getTerminalPanelTransfer } from "../services/panel-transfer/terminal.ts";
 import { findWindowContext } from "../windows/identity.ts";
 import { windowManager } from "../windows/manager.ts";
+import { fromNativePanelKey } from "./terminal/panel-id.ts";
+import { nativeTerminalProcesses } from "./terminal/process/registry.ts";
 
 const rendererRuntimeLog = createLogger("renderer-runtime");
 
@@ -56,9 +59,26 @@ export function registerWindowIpc(ipcMain: IpcMain): void {
     if (!context) {
       throw new Error("window context not found");
     }
+    const prefix = `${win.id}::`;
+    const transfer = getTerminalPanelTransfer();
+    const liveTerminalPanelIds: string[] = [];
+    for (const process of nativeTerminalProcesses.values()) {
+      if (
+        process.nativePanelId.startsWith(prefix) &&
+        process.created &&
+        !process.exited &&
+        !process.closed &&
+        !process.closing &&
+        !process.transferring &&
+        !transfer?.isNativeKeyLeased(process.nativePanelId)
+      ) {
+        liveTerminalPanelIds.push(fromNativePanelKey(process.nativePanelId));
+      }
+    }
     return {
       ...context,
       focused: win.isFocused(),
+      ...(liveTerminalPanelIds.length ? { liveTerminalPanelIds } : {}),
     };
   });
 

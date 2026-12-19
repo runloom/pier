@@ -40,9 +40,9 @@ describe("renderer-recovery-page", () => {
     await loadRendererRecoveryPage(
       { isDestroyed: () => false, loadURL },
       buildRendererRecoveryCopy({
-        detail: "hung",
+        detail: "crashed",
         isChinese: false,
-        kind: "unresponsive",
+        kind: "crash",
       })
     );
     expect(loadURL).toHaveBeenCalledOnce();

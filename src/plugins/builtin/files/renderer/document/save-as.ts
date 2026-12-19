@@ -17,8 +17,11 @@ export function buildSaveAsTargetDocument(input: {
   const targetId = diskDocumentId(input.target.root, input.target.path);
   return {
     ...input.source,
+    baseMtimeMs: input.result.mtimeMs,
     canonicalPath: input.result.canonicalPath,
     capabilities: ["save", "saveAs"],
+    conflictDiskContents: null,
+    conflictDiskVersion: null,
     deletedOnDisk: false,
     dirty: input.source.currentContents !== input.savedContents,
     diskConflict: false,

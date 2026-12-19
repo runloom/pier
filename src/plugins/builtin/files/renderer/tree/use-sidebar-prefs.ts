@@ -179,6 +179,12 @@ export function useFilesTreeSidebarPrefs(options: {
         return;
       }
       await ensureFilesTreeAncestorsLoaded({
+        fallbackError: context.i18n.t(
+          "panel.loadError.fallback",
+          undefined,
+          "Failed to load files"
+        ),
+        intent: "active-file",
         list,
         path: activeFilePath,
         root,
@@ -188,6 +194,7 @@ export function useFilesTreeSidebarPrefs(options: {
   }, [
     activeFilePath,
     autoReveal,
+    context,
     controller,
     isAutoRevealExcluded,
     list,

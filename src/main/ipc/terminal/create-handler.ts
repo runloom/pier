@@ -60,10 +60,11 @@ import { windowRecordIdFor } from "./window-scope.ts";
 export function handleTerminalCreate(
   args: TerminalCreateOptions
 ): Promise<CreateTerminalResult> {
-  const key = args.win
-    ? toNativePanelKey(args.win, args.createArgs.panelId)
-    : args.createArgs.panelId;
-  const isCurrent = nativeTerminalProcesses.creationGuard(key);
+  const { createArgs, win } = args;
+  const key = win
+    ? toNativePanelKey(win, createArgs.panelId)
+    : createArgs.panelId;
+  const isCurrent = nativeTerminalProcesses.creationGuard(key, createArgs);
   return serializeTerminalCreate(key, isCurrent, () =>
     createTerminalImpl(args, isCurrent)
   );
@@ -186,6 +187,7 @@ async function createTerminalImpl(
         restoredAgentLaunch: launch.restoredAgentLaunch,
       }
     );
+    assertCreation();
     const transfer = getTerminalPanelTransfer();
     const runtimeWindowId = findInternalWindowId(win) ?? undefined;
     const transferBeforeGate = resolveTerminalTransferCreateAction(
@@ -259,6 +261,7 @@ async function createTerminalImpl(
         surface: launchSurface,
       });
     }
+    assertCreation();
     // Re-check after skills best-effort awaits: a cross-window drag may have
     // entered leased/moving while ensureReady was in flight.
     const transferAfterGate = resolveTerminalTransferCreateAction(
@@ -291,7 +294,6 @@ async function createTerminalImpl(
       terminalFocusCoordinator.surfaceCreated(win, createArgs.panelId);
       return { ok: true };
     }
-    assertCreation();
     nativeProcess = nativeTerminalProcesses.begin(nativePanelId, {
       savedGeneration: saved?.agent?.restore?.spawnGeneration,
       lifecycleId:
@@ -367,6 +369,7 @@ async function createTerminalImpl(
           }),
         }
       );
+      assertCreation();
       foregroundActivityService.agentLaunched(
         String(win.id),
         createArgs.panelId,
@@ -390,7 +393,6 @@ async function createTerminalImpl(
         if (
           !nativeTerminalProcesses.isCurrent(processReceipt) ||
           processReceipt.closed ||
-          win.isDestroyed() ||
           processReceipt.nativePanelId !== nativePanelId
         )
           throw new Error("terminal closed or moved before launch");

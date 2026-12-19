@@ -41,9 +41,7 @@ export function documentIdForPanelSource(
 
 /**
  * Recreate an in-memory document for a still-open tab.
- * Always `start(false)`: idle shells reach `loaded` via `markDocumentReadResult`,
- * which keeps dirty buffers (`protectsLocalBufferFromDisk`). `start(true)` on an
- * idle draft can skip that write when revisions match and leave the tab read-only.
+ * `start(false)` only loads idle shells. Reacquired loaded tabs use stat first.
  */
 export function ensureFilesDocument(input: {
   bindLiveSync: (document: FilesDocument) => void;

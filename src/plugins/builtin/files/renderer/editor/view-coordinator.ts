@@ -1,6 +1,7 @@
 import type { PanelContext } from "@shared/contracts/panel.ts";
 import { getDocument, updateDocumentContents } from "../document/store.ts";
 import type { FilesDocument } from "../document/types.ts";
+import { startFilesPhase } from "../hang-breadcrumb.ts";
 import {
   type EditorSearchOptions,
   type EditorSearchState,
@@ -95,9 +96,18 @@ export class FileEditorViewCoordinator {
       });
       this.#sessions.set(input.editorSessionId, session);
     }
-    session.mount(input.parent, input.document, {
-      restoreScroll: input.restoreScroll !== false,
+    const { source } = input.document;
+    const done = startFilesPhase("editor-mount", {
+      mode: "source",
+      path: source.kind === "disk" ? source.path : undefined,
     });
+    try {
+      session.mount(input.parent, input.document, {
+        restoreScroll: input.restoreScroll !== false,
+      });
+    } finally {
+      done();
+    }
   }
 
   updatePresentation(

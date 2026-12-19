@@ -1,14 +1,27 @@
 import type { PierDirectoryLoadState } from "@pier/ui/file/tree.tsx";
 import type { FileEntry } from "@shared/contracts/file.ts";
 import { listPendingCreatePaths } from "./registry.ts";
+import {
+  directoriesWithDescendantEntries,
+  hasAncestorInSet,
+} from "./store-ops.ts";
 
 export type FilesTreeDirectoryLoadResult =
   | { ok: true }
   | { error: unknown; ok: false };
 
 export interface FilesTreeDirectoryLoadDetails {
+  /** A successful list can still be discarded after a path mutation. */
+  applied: boolean;
   discoveredDirectoryPaths: readonly string[];
   result: FilesTreeDirectoryLoadResult;
+}
+
+/** Only listings applied during this uninterrupted watch may be reused. */
+export interface FilesTreeWatch {
+  excludes: ReadonlySet<string>;
+  listed: WeakSet<FileEntry>;
+  rootListed: boolean;
 }
 
 export interface FilesTreeSnapshot {
@@ -51,16 +64,23 @@ export function invalidateSupersededDirectoryLoads(
   }
 }
 
-export function invalidateDirectoryLoadsIntersectingPath(
-  activePaths: Iterable<string>,
+export function invalidateDirectoryLoadsIntersectingPaths(
+  active: ReadonlyMap<string, Promise<FilesTreeDirectoryLoadDetails>>,
   generations: Map<string, number>,
-  changedPath: string
+  changedPaths: ReadonlySet<string>
 ): void {
-  for (const path of activePaths) {
+  if (active.size === 0) {
+    return;
+  }
+  const ancestors = directoriesWithDescendantEntries(
+    changedPaths,
+    active.keys()
+  );
+  for (const path of active.keys()) {
     if (
-      path === changedPath ||
-      path.startsWith(`${changedPath}/`) ||
-      changedPath.startsWith(`${path}/`)
+      ancestors.has(path) ||
+      changedPaths.has(path) ||
+      hasAncestorInSet(path, changedPaths)
     ) {
       generations.set(path, (generations.get(path) ?? 0) + 1);
     }

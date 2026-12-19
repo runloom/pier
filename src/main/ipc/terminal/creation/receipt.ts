@@ -17,6 +17,18 @@ export function adoptTerminalReceipt(
   process?: NativeTerminalProcess
 ): CreateTerminalResult | undefined {
   if (!(process?.created && !process.closed && !process.transferring)) return;
+  if (process.exited && process.closeOnExit) {
+    // Ordinary shells only. The task/agent result surface remains readable.
+    if (
+      !addon.closeTerminal(process.nativePanelId) &&
+      addon.readViewportText?.(process.nativePanelId) !== null
+    ) {
+      return { ok: false };
+    }
+    nativeTerminalProcesses.closed(process);
+    terminalFocusCoordinator.surfaceWillClose(win, args.panelId);
+    return;
+  }
   if (
     addon.requestTerminalPresentation({
       nativePanelId: process.nativePanelId,

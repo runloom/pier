@@ -268,6 +268,7 @@ export function renameDiskDocumentRecord(
 ): FilesDocument {
   return {
     ...document,
+    conflictDiskVersion: null,
     id: input.id,
     language: languageForPath(input.path, input.root),
     languageOverridden: false,

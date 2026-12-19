@@ -21,7 +21,7 @@ import {
 import { recordRendererTerminalRoute } from "./debug.ts";
 import { terminalFocusCoordinator } from "./focus-coordinator.ts";
 import type { NativeAddon } from "./native-addon.ts";
-import { toNativePanelKey } from "./panel-id.ts";
+import { fromNativePanelKey, toNativePanelKey } from "./panel-id.ts";
 import { nativeTerminalProcesses } from "./process/registry.ts";
 import { signalNativeTerminalProcess } from "./process/stop.ts";
 import type { RegisteredTerminalTaskLifecycle } from "./task/lifecycle-wiring.ts";
@@ -205,18 +205,32 @@ export function registerTerminalTransferGuardIpc(opts: {
     recordRendererTerminalRoute(win, "reconcile", null, {
       count: activeIds.length,
     });
-    const managedIds = nativeTerminalProcesses
-      .list()
-      .filter(
-        (process) =>
-          process.nativePanelId.startsWith(`${win.id}::`) && !process.closed
-      )
-      .map((process) =>
-        process.nativePanelId.slice(process.nativePanelId.indexOf("::") + 2)
-      );
-    const protectedIds = [...new Set([...activeIds, ...managedIds])];
+    const prefix = `${win.id}::`;
+    const protectedIds = new Set(activeIds);
+    const transfer = getTerminalPanelTransfer();
+    for (const process of nativeTerminalProcesses.values()) {
+      const key = process.nativePanelId;
+      if (process.closed || !key.startsWith(prefix)) continue;
+      const id = fromNativePanelKey(key);
+      // No renderer was listening for this ordinary shell's exit, and no
+      // restored tab will claim it. Let native reconcile retire its surface.
+      if (
+        process.closeOnExit &&
+        process.exited &&
+        !protectedIds.has(id) &&
+        !process.transferring &&
+        !transfer?.isNativeKeyLeased(key)
+      ) {
+        nativeTerminalProcesses.closed(process);
+        terminalFocusCoordinator.surfaceWillClose(win, id);
+        taskLifecycle.releasePanel(id, findInternalWindowId(win) ?? undefined);
+        releaseTerminalCwdForwarding(windowRecordIdFor(win), win.id, id);
+        continue;
+      }
+      protectedIds.add(id);
+    }
     const { isLeasedPanel, isNativeKeyLeased, retainActiveIds } =
-      planTransferAwareReconcile({ activeIds: protectedIds, win });
+      planTransferAwareReconcile({ activeIds: [...protectedIds], win });
     foregroundActivityService.retainPanels(String(win.id), retainActiveIds);
     // 仅在有明确 active 集合时 GC session。空数组常见于 layout 应用前/中，
     // 此时删 running+resume 会毁掉可恢复会话；单 panel 关闭已走 removeSession。

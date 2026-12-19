@@ -1,3 +1,4 @@
+import { nativeTerminalProcesses } from "@main/ipc/terminal/process/registry.ts";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
@@ -10,6 +11,11 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("@shared/logger.ts", () => ({
   createLogger: () => ({ error: mocks.error, warn: mocks.warn }),
+}));
+vi.mock("@main/services/panel-transfer/terminal.ts", () => ({
+  getTerminalPanelTransfer: () => ({
+    isNativeKeyLeased: (id: string) => id === "42::leased",
+  }),
 }));
 vi.mock("@main/windows/manager.ts", () => ({
   windowManager: {
@@ -70,6 +76,42 @@ describe("window renderer runtime failure IPC", () => {
       { senderId: 7 }
     );
     expect(mocks.error).toHaveBeenCalledOnce();
+  });
+
+  it("reports only the sender's live, non-transferring terminals for layout recovery", () => {
+    mocks.fromWebContents.mockReturnValue({ id: 42, isFocused: () => true });
+    registerWindowIpc({ handle: mocks.handle, on: mocks.on } as never);
+    const getContext = mocks.handle.mock.calls.find(
+      ([channel]) => channel === "pier://window:context"
+    )?.[1];
+    const ids = [
+      "42::live",
+      "42::leased",
+      "42::moving",
+      "42::exited",
+      "42::closed",
+      "42::closing",
+      "42::creating",
+      "421::other",
+    ];
+    for (const id of ids) {
+      const receipt = nativeTerminalProcesses.begin(id);
+      if (id !== "42::creating") nativeTerminalProcesses.created(receipt);
+      if (id === "42::moving")
+        nativeTerminalProcesses.setTransferring(receipt, true);
+      if (id === "42::exited")
+        nativeTerminalProcesses.exited(id, receipt.lifecycleId, 0);
+      if (id === "42::closed") nativeTerminalProcesses.closed(receipt);
+      if (id === "42::closing") nativeTerminalProcesses.markClosing(receipt);
+    }
+    expect(getContext({ sender: { id: 7 } })).toMatchObject({
+      liveTerminalPanelIds: ["live"],
+    });
+    nativeTerminalProcesses.closeWindow(42);
+    nativeTerminalProcesses.closeWindow(421);
+    expect(
+      getContext({ sender: { id: 7 } }).liveTerminalPanelIds
+    ).toBeUndefined();
   });
 
   it("reloads the sender webContents for soft renderer recovery", async () => {

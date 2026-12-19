@@ -36,7 +36,7 @@ import { terminalComposerTakeoverFocus } from "@/stores/terminal-composer-takeov
 import { requestTerminalFocusIntent } from "@/stores/terminal-input-routing-slice.ts";
 import { useWorkspaceStore } from "@/stores/workspace.store.ts";
 import { setWorkspaceBootstrapGate } from "./bootstrap-gate.ts";
-import { applyDefaultLayout } from "./default-layout.ts";
+import { applyDefaultLayout, restoreLiveTerminals } from "./default-layout.ts";
 import {
   WorkspaceHeaderActions,
   WorkspaceHeaderRightActions,
@@ -382,7 +382,15 @@ export function WorkspaceHost() {
         if (disposed) {
           return;
         }
+        const recoverTerminals = () => {
+          if (
+            restoreLiveTerminals(event.api, windowContext?.liveTerminalPanelIds)
+          ) {
+            layoutSave.schedule();
+          }
+        };
         if (userTouched) {
+          recoverTerminals();
           terminalLayout.hydrate(event.api);
           notifyWorkspaceReady();
           return;
@@ -403,23 +411,19 @@ export function WorkspaceHost() {
             saved,
             new Set(Object.keys(readPanelComponents()))
           );
-          if (sanitized) {
-            event.api.fromJSON(sanitized);
-          } else if (!(isTransferStartup || hasPendingTransfers)) {
-            applyDefaultLayout(event.api);
-          }
-          syncDockviewMaximizedState();
-          syncActivePanelScope(event.api.activePanel, panelKindOf);
-          terminalLayout.hydrate(event.api);
+          if (sanitized) event.api.fromJSON(sanitized);
         } catch (err) {
           console.error("[workspace] fromJSON failed, fallback default:", err);
-          if (!(isTransferStartup || hasPendingTransfers)) {
-            applyDefaultLayout(event.api);
-          }
-          syncDockviewMaximizedState();
-          syncActivePanelScope(event.api.activePanel, panelKindOf);
-          terminalLayout.hydrate(event.api);
         }
+        recoverTerminals();
+        if (
+          !(event.api.totalPanels || isTransferStartup || hasPendingTransfers)
+        ) {
+          applyDefaultLayout(event.api);
+        }
+        syncDockviewMaximizedState();
+        syncActivePanelScope(event.api.activePanel, panelKindOf);
+        terminalLayout.hydrate(event.api);
 
         // syncTerminalPresentation already reconciles terminal panels (C 方案
         // reload 零销毁的孤儿兜底).

@@ -1,5 +1,39 @@
+import type { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { MARKDOWN_VIEWPORT_FOCUS_BAND } from "../markdown/cross-mode-anchor.ts";
+import type { EditorScrollOffset } from "./view-scroll-capture.ts";
+
+interface EditorSnapshot {
+  scroll: EditorScrollOffset;
+  selection?: { anchor: number; head: number };
+}
+
+export function captureEditorSnapshot(
+  view: EditorView | null,
+  saved: EditorState | null,
+  scroll: EditorScrollOffset
+): EditorSnapshot {
+  const main = (view?.state ?? saved)?.selection.main;
+  return {
+    ...(main ? { selection: { anchor: main.anchor, head: main.head } } : {}),
+    scroll: { ...scroll },
+  };
+}
+
+export function applyEditorSnapshot(
+  view: EditorView | null,
+  snapshot: Partial<EditorSnapshot>,
+  current: EditorScrollOffset
+): EditorScrollOffset {
+  const scroll = snapshot.scroll ? { ...snapshot.scroll } : current;
+  if (!view) return scroll;
+  if (snapshot.selection) {
+    revealFileEditorOffset(view, snapshot.selection);
+    return { left: view.scrollDOM.scrollLeft, top: view.scrollDOM.scrollTop };
+  }
+  if (snapshot.scroll) restoreFileEditorScroll(view, scroll);
+  return scroll;
+}
 
 /**
  * Generation counter so a later content reveal can invalidate an in-flight
@@ -56,47 +90,27 @@ export function restoreFileEditorScroll(
  * After resetting left, `x: "nearest"` only nudges if the caret would still be
  * off-screen on a long line.
  */
-export function revealFileEditorOffset(
+function revealFileEditorOffset(
   view: EditorView,
-  offset: number,
-  options?: {
-    head?: number;
-    /** When true (default), force scrollLeft=0 before vertical reveal. */
-    resetHorizontal?: boolean;
-    y?: "center" | "end" | "nearest" | "start";
-  }
+  selection: { anchor: number; head: number }
 ): void {
-  const intent = nextScrollIntent(view);
-  const docLength = view.state.doc.length;
-  const anchor = Math.max(0, Math.min(offset, docLength));
-  const head = Math.max(0, Math.min(options?.head ?? offset, docLength));
-  const y = options?.y ?? "start";
-  const resetHorizontal = options?.resetHorizontal !== false;
-  const yMargin =
-    y === "start"
-      ? Math.min(
-          MARKDOWN_VIEWPORT_FOCUS_BAND.maxPx,
-          view.scrollDOM.clientHeight * MARKDOWN_VIEWPORT_FOCUS_BAND.ratio
-        )
-      : 0;
-  const apply = () => {
-    if (!isCurrentScrollIntent(view, intent)) {
-      return;
-    }
-    if (resetHorizontal) {
-      view.scrollDOM.scrollLeft = 0;
-    }
-    view.dispatch({
-      effects: EditorView.scrollIntoView(anchor, {
-        x: "nearest",
-        y,
-        yMargin,
-      }),
-      selection: { anchor, head },
-    });
-  };
-  apply();
-  // Remount pixel restore also uses requestMeasure write — run after so
-  // content anchor is the final scroll owner for this attach cycle.
-  view.requestMeasure({ read: () => undefined, write: apply });
+  // Invalidate pending pixel writes. CodeMirror queues scrollIntoView until
+  // layout is ready. Dispatching again inside requestMeasure.write re-enters
+  // EditorView.update and can overwrite a user's newer selection.
+  nextScrollIntent(view);
+  const length = view.state.doc.length;
+  const anchor = Math.max(0, Math.min(selection.anchor, length));
+  const head = Math.max(0, Math.min(selection.head, length));
+  view.scrollDOM.scrollLeft = 0;
+  view.dispatch({
+    effects: EditorView.scrollIntoView(anchor, {
+      x: "nearest",
+      y: "start",
+      yMargin: Math.min(
+        MARKDOWN_VIEWPORT_FOCUS_BAND.maxPx,
+        view.scrollDOM.clientHeight * MARKDOWN_VIEWPORT_FOCUS_BAND.ratio
+      ),
+    }),
+    selection: { anchor, head },
+  });
 }

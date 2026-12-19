@@ -1,3 +1,4 @@
+import { unavailableWorkspaces } from "@main/windows/app-window.ts";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 function deferred<T>() {
@@ -354,6 +355,106 @@ describe("WindowService", () => {
     expect(mocks.flushTerminalStatusBarPrefs).toHaveBeenCalled();
     expect(mocks.flushWindowRecordState).toHaveBeenCalled();
     expect(mocks.flushPanelContextState).toHaveBeenCalled();
+  });
+
+  it.each([
+    "window-close",
+    "app-quit",
+  ])("skips both unreachable IPC calls during %s but settles transfers and flushes state", async (reason) => {
+    // Load after the per-test close-coordinator hooks are initialized.
+    const { createWindowService } = await import(
+      "@main/services/window-service.ts"
+    );
+    const prepareRendererClose = vi.fn(async () => undefined);
+    const finalizeRendererClose = vi.fn(async () => undefined);
+    const flushCriticalState = vi.fn(async () => undefined);
+    const settlePanelTransferBeforeClose = vi.fn(async () => undefined);
+    const service = createWindowService({
+      prepareRendererClose,
+      finalizeRendererClose,
+      flushCriticalState,
+      settlePanelTransferBeforeClose,
+    });
+    mocks.setLiveWindowRecords(["record-main", "record-w-1"]);
+    const recovery = mocks.get("main");
+    const working = mocks.get("w-1");
+    unavailableWorkspaces.add(recovery as never);
+    await mocks.get.withImplementation(
+      (id) => (id === "main" ? recovery : working),
+      async () => {
+        if (reason === "app-quit") {
+          mocks.list.mockReturnValueOnce([
+            { focused: true, id: "main", recordId: "record-main" },
+            { focused: false, id: "w-1", recordId: "record-w-1" },
+          ]);
+          await service.flushOpenWindows();
+          expect(prepareRendererClose).toHaveBeenCalledExactlyOnceWith(
+            "w-1",
+            reason,
+            expect.any(String)
+          );
+          expect(finalizeRendererClose).toHaveBeenCalledExactlyOnceWith(
+            "w-1",
+            expect.any(String),
+            "commit"
+          );
+        } else {
+          expect(
+            await mocks.getBeforeCloseCallback()?.({
+              windowId: "main",
+              recordId: "record-main",
+            })
+          ).toBe("allow");
+          expect(prepareRendererClose).not.toHaveBeenCalled();
+          expect(finalizeRendererClose).not.toHaveBeenCalled();
+        }
+        expect(settlePanelTransferBeforeClose).toHaveBeenCalledWith(
+          expect.anything(),
+          "main",
+          reason
+        );
+        expect(flushCriticalState).toHaveBeenCalledOnce();
+        expect(mocks.detachAgentsForWindow).toHaveBeenCalledWith(
+          "record-main",
+          expect.anything()
+        );
+        expect(mocks.flushTerminalSessionState).toHaveBeenCalledOnce();
+      }
+    );
+  });
+
+  it("offers native failure feedback when flushing a recovery window fails", async () => {
+    // Install this fixture's window service after mock initialization.
+    const { createWindowService } = await import(
+      "@main/services/window-service.ts"
+    );
+    const reportCloseFailure = vi.fn(async () => undefined);
+    const reportCloseFailureFallback = vi.fn(async () => "dismiss" as const);
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const closeError = new Error("disk full");
+    createWindowService({
+      flushCriticalState: vi.fn().mockRejectedValue(closeError),
+      reportCloseFailure,
+      reportCloseFailureFallback,
+    });
+    mocks.setLiveWindowRecords(["record-main"]);
+    const recovery = mocks.get("main");
+    unavailableWorkspaces.add(recovery as never);
+    await mocks.get.withImplementation(
+      () => recovery,
+      async () => {
+        expect(
+          await mocks.getBeforeCloseCallback()?.({
+            recordId: "record-main",
+            windowId: "main",
+          })
+        ).toBe("veto");
+        expect(reportCloseFailure).not.toHaveBeenCalled();
+        expect(reportCloseFailureFallback).toHaveBeenCalledWith(
+          expect.objectContaining({ closeError, windowId: "main" })
+        );
+      }
+    );
   });
 
   it("flushes every live window before Cmd+Q destroys windows", async () => {

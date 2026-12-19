@@ -7,6 +7,7 @@ import {
   installRendererFailureRecovery,
   reportRendererLoadError,
 } from "../../windows/renderer-failure-recovery.ts";
+import { disposeRendererHangDebugger } from "../../windows/renderer-hang-debugger.ts";
 import { createRendererShowGate } from "../../windows/renderer-show-gate.ts";
 import { windowFromWebContents } from "./index.ts";
 
@@ -66,12 +67,30 @@ export function registerTerminalDebugWindowIpc(
         window: appWindow,
         windowId: `terminal-debug-${debugWindow.id}`,
       });
+      const url = isDev ? debugRendererUrl(targetWindow.id) : null;
+      const load = () => {
+        const request = url
+          ? debugWindow.loadURL(url)
+          : debugWindow.loadFile(
+              join(import.meta.dirname, "../renderer/index.html"),
+              {
+                query: {
+                  pierDebug: "terminal",
+                  targetBrowserWindowId: String(targetWindow.id),
+                },
+              }
+            );
+        request.catch((error: unknown) =>
+          reportRendererLoadError(recovery, error)
+        );
+      };
       const recovery = installRendererFailureRecovery({
         beforeLoadFailure: showGate.cancel,
         beforeRendererGone: showGate.cancel,
         isContentVisible: () => showGate.hasShown(),
         isQuitting: options.isQuitting,
-        reloadAppEntry: showGate.retry,
+        rearmBoot: showGate.rearmBoot,
+        reloadAppEntry: load,
         window: appWindow,
       });
       showGate.setReadyTimeoutHandler(() => {
@@ -83,26 +102,11 @@ export function registerTerminalDebugWindowIpc(
       });
       debugWindow.on("closed", () => {
         showGate.cancel();
+        disposeRendererHangDebugger(appWindow.webContents);
         openDebugWindows.delete(debugWindow);
       });
 
-      const url = isDev ? debugRendererUrl(targetWindow.id) : null;
-      if (url) {
-        debugWindow.loadURL(url).catch((error: unknown) => {
-          reportRendererLoadError(recovery, error);
-        });
-      } else {
-        debugWindow
-          .loadFile(join(import.meta.dirname, "../renderer/index.html"), {
-            query: {
-              pierDebug: "terminal",
-              targetBrowserWindowId: String(targetWindow.id),
-            },
-          })
-          .catch((error: unknown) => {
-            reportRendererLoadError(recovery, error);
-          });
-      }
+      load();
 
       return {
         ok: true,

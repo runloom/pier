@@ -92,6 +92,7 @@ export function withDocumentLoaded(
     currentContents: contents,
     dirty: false,
     conflictDiskContents: null,
+    conflictDiskVersion: null,
     diskConflict: false,
     error: null,
     loadState: "loaded",
@@ -108,8 +109,9 @@ export function withDocumentPathReconciled(
   }
   const createdEmptyEol = createdEmptyEolAfterRead(document, result);
   const protectedContents = protectsLocalBufferFromDisk(document);
-  const diskConflict =
-    protectedContents && document.savedContents !== result.contents;
+  if (protectedContents && document.savedContents !== result.contents) {
+    return withDocumentReadResult(document, result);
+  }
   let readOnlyReason: FilesDocument["readOnlyReason"] = null;
   if (!result.writable) {
     readOnlyReason = "not-writable";
@@ -119,23 +121,24 @@ export function withDocumentPathReconciled(
   const adoptedEol = createdEmptyEol ?? result.eol;
   return {
     ...document,
+    baseMtimeMs: result.mtimeMs,
     canonicalPath: result.canonicalPath,
     createdEmptyEol,
     capabilities: readOnlyReason ? [] : DISK_SAVE_CAPABILITIES,
+    conflictDiskContents: null,
+    conflictDiskVersion: null,
+    diskConflict: false,
     ...(protectedContents
       ? {}
       : {
-          conflictDiskContents: null,
           currentContents: result.contents,
           dirty: false,
-          diskConflict: false,
           eol: adoptedEol,
           format: result.format,
           savedContents: result.contents,
           savedEol: adoptedEol,
           savedFormat: result.format,
         }),
-    ...(protectedContents ? { diskConflict } : {}),
     deletedOnDisk: false,
     error: null,
     hasBackingStore: true,
@@ -163,6 +166,7 @@ export function withDocumentSaved(
     createdEmptyEol: null,
     deletedOnDisk: false,
     conflictDiskContents: null,
+    conflictDiskVersion: null,
     diskConflict: false,
     error: null,
     saveState: "idle" as const,
@@ -180,6 +184,7 @@ export function withDocumentSaved(
     document.dirty === dirty &&
     document.error === null &&
     document.baseMtimeMs === nextBaseMtime &&
+    !document.conflictDiskVersion &&
     document.diskConflict === false
   ) {
     return document;
@@ -200,6 +205,7 @@ export function withDocumentWritten(
     baseMtimeMs: result.mtimeMs,
     createdEmptyEol: null,
     conflictDiskContents: null,
+    conflictDiskVersion: null,
     deletedOnDisk: false,
     diskConflict: false,
     durabilityUnknown: result.durability === "unknown",
@@ -408,7 +414,7 @@ export function withDocumentDiskConflict(
   };
 }
 
-/** Keep local buffer; clear conflict chrome after the user dismisses the banner. */
+/** Keep the observed version so only a different disk version can reopen the banner. */
 export function withDocumentDiskConflictDismissed(
   document: FilesDocument
 ): FilesDocument {
@@ -455,6 +461,7 @@ export function withDocumentDeletedOnDisk(
   const next = {
     ...document,
     conflictDiskContents: null,
+    conflictDiskVersion: null,
     createdEmptyEol: null,
     deletedOnDisk: true,
     diskConflict: false,

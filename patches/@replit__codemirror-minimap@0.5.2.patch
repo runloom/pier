@@ -1,8 +1,16 @@
 diff --git a/dist/index.cjs b/dist/index.cjs
-index 3f0c98aba65c44b0ff033dd299649985cfc7951c..4160d3e2cc1c64572c3558ba284c23500da8e9c8 100644
 --- a/dist/index.cjs
 +++ b/dist/index.cjs
-@@ -52,7 +52,7 @@ const Scale = {
+@@ -7,8 +7,6 @@
+ var crelt = require('crelt');
+ var lint = require('@codemirror/lint');
+ var language = require('@codemirror/language');
+-var highlight = require('@lezer/highlight');
+-var common = require('@lezer/common');
+ 
+ function _interopDefaultLegacy (e) { return e && typeof e === 'object' && 'default' in e ? e : { 'default': e }; }
+ 
+@@ -52,7 +50,7 @@
      // Downscale the editor contents by this ratio
      SizeRatio: 4,
      // Maximum width of the minimap in pixels
@@ -11,7 +19,7 @@ index 3f0c98aba65c44b0ff033dd299649985cfc7951c..4160d3e2cc1c64572c3558ba284c2350
  };
  
  const Theme$1 = view.EditorView.theme({
-@@ -107,10 +107,12 @@ const OverlayView = view.ViewPlugin.fromClass(class {
+@@ -107,10 +105,12 @@
          this.container = crelt__default["default"]("div", { class: "cm-minimap-overlay-container" });
          this.dom = crelt__default["default"]("div", { class: "cm-minimap-overlay" });
          this.container.appendChild(this.dom);
@@ -28,7 +36,7 @@ index 3f0c98aba65c44b0ff033dd299649985cfc7951c..4160d3e2cc1c64572c3558ba284c2350
          // Attach the overlay elements to the minimap
          const inner = view.dom.querySelector(".cm-minimap-inner");
          if (inner) {
-@@ -121,11 +123,38 @@ const OverlayView = view.ViewPlugin.fromClass(class {
+@@ -121,11 +121,38 @@
          this.computeHeight();
          this.computeTop();
      }
@@ -70,7 +78,7 @@ index 3f0c98aba65c44b0ff033dd299649985cfc7951c..4160d3e2cc1c64572c3558ba284c2350
              this.container.remove();
          }
      }
-@@ -202,6 +231,7 @@ const OverlayView = view.ViewPlugin.fromClass(class {
+@@ -202,6 +229,7 @@
              this._dragStartY = event.clientY;
              this._isDragging = true;
              this.container.classList.add("cm-minimap-overlay-active");
@@ -78,7 +86,7 @@ index 3f0c98aba65c44b0ff033dd299649985cfc7951c..4160d3e2cc1c64572c3558ba284c2350
              return;
          }
          // Updates the scroll position of the EditorView based on the
-@@ -222,6 +252,7 @@ const OverlayView = view.ViewPlugin.fromClass(class {
+@@ -222,6 +250,7 @@
              this._isDragging = false;
              this.container.classList.remove("cm-minimap-overlay-active");
          }
@@ -86,11 +94,431 @@ index 3f0c98aba65c44b0ff033dd299649985cfc7951c..4160d3e2cc1c64572c3558ba284c2350
      }
      onMouseMove(event) {
          if (!this._isDragging || !this.dom) {
+@@ -306,58 +335,32 @@
+ }
+ 
+ function computeLinesState(state) {
+-    var _a;
+-    if (!state.facet(Config).enabled) {
+-        return [];
+-    }
++    if (!state.facet(Config).enabled) return [];
+     const lines = [];
+-    const lineCursor = state.doc.iterLines();
+-    const foldedRangeCursor = language.foldedRanges(state).iter();
+-    let textOffset = 0;
+-    lineCursor.next();
+-    while (!lineCursor.done) {
+-        const lineText = lineCursor.value;
+-        let from = textOffset;
+-        let to = from + lineText.length;
+-        // Iterate through folded ranges until we're at or past the current line
+-        while (foldedRangeCursor.value && foldedRangeCursor.to < from) {
+-            foldedRangeCursor.next();
+-        }
+-        const { from: foldFrom, to: foldTo } = foldedRangeCursor;
+-        const lineStartInFold = from >= foldFrom && from < foldTo;
+-        const lineEndsInFold = to > foldFrom && to <= foldTo;
+-        if (lineStartInFold) {
+-            let lastLine = (_a = lines.pop()) !== null && _a !== void 0 ? _a : [];
+-            let lastRange = lastLine.pop();
+-            // If the last range is folded, we extend the folded range
+-            if (lastRange && lastRange.folded) {
+-                lastRange.to = foldTo;
+-            }
+-            // If we popped the last range, add it back
+-            if (lastRange) {
+-                lastLine.push(lastRange);
+-            }
+-            // If we didn't have a previous range, or the previous range wasn't folded add a new range
+-            if (!lastRange || !lastRange.folded) {
+-                lastLine.push({ from: foldFrom, to: foldTo, folded: true });
+-            }
+-            // If the line doesn't end in a fold, we add another token for the unfolded section
+-            if (!lineEndsInFold) {
+-                lastLine.push({ from: foldTo, to, folded: false });
+-            }
+-            lines.push(lastLine);
++    let cursor = state.doc.iterLines();
++    const folds = language.foldedRanges(state).iter();
++    let from = 0;
++    while (!cursor.next().done) {
++        const spans = [];
++        let to = from + cursor.value.length;
++        while (folds.value && folds.from <= to) {
++            if (folds.to > from) {
++                if (folds.from > from) spans.push({ from, to: folds.from, folded: false });
++                spans.push({ from: Math.max(from, folds.from), to: folds.to, folded: true });
++                from = folds.to;
++                // Jump to the last line of the fold without visiting hidden lines.
++                if (from > to) {
++                    const last = state.doc.lineAt(from);
++                    to = last.to;
++                    cursor = state.doc.iterLines(last.number);
++                    cursor.next();
++                }
++            }
++            folds.next();
+         }
+-        else if (lineEndsInFold) {
+-            lines.push([
+-                { from, to: foldFrom, folded: false },
+-                { from: foldFrom, to: foldTo, folded: true },
+-            ]);
+-        }
+-        else {
+-            lines.push([{ from, to, folded: false }]);
+-        }
+-        textOffset = to + 1;
+-        lineCursor.next();
++        if (from < to || !spans.length) spans.push({ from, to, folded: false });
++        lines.push(spans);
++        from = to + 1;
+     }
+     return lines;
+ }
+@@ -652,191 +655,11 @@
+     return new SelectionState(view);
+ }
+ 
+-class TextState extends LineBasedState {
++class TextState {
+     constructor(view) {
+-        super(view);
++        this.view = view;
+         this._fontInfoMap = new Map();
+         this._themeClasses = new Set(view.dom.classList.values());
+-        if (view.state.facet(Config).enabled) {
+-            this.updateImpl(view.state);
+-        }
+-    }
+-    shouldUpdate(update) {
+-        // If the doc changed
+-        if (update.docChanged) {
+-            return true;
+-        }
+-        // If configuration settings changed
+-        if (update.state.facet(Config) !== update.startState.facet(Config)) {
+-            return true;
+-        }
+-        // If the theme changed
+-        if (this.themeChanged()) {
+-            return true;
+-        }
+-        // If the folds changed
+-        if (foldsChanged(update.transactions)) {
+-            return true;
+-        }
+-        return false;
+-    }
+-    update(update) {
+-        if (!this.shouldUpdate(update)) {
+-            return;
+-        }
+-        if (this._highlightingCallbackId) {
+-            typeof window.requestIdleCallback !== "undefined"
+-                ? cancelIdleCallback(this._highlightingCallbackId)
+-                : clearTimeout(this._highlightingCallbackId);
+-        }
+-        this.updateImpl(update.state, update.changes);
+-    }
+-    updateImpl(state, changes) {
+-        var _a;
+-        this.map.clear();
+-        /* Store display text setting for rendering */
+-        this._displayText = state.facet(Config).displayText;
+-        /* If class list has changed, clear and recalculate the font info map */
+-        if (this.themeChanged()) {
+-            this._fontInfoMap.clear();
+-        }
+-        /* Incrementally parse the tree based on previous tree + changes */
+-        let treeFragments = undefined;
+-        if (this._previousTree && changes) {
+-            const previousFragments = common.TreeFragment.addTree(this._previousTree);
+-            const changedRanges = [];
+-            changes.iterChangedRanges((fromA, toA, fromB, toB) => changedRanges.push({ fromA, toA, fromB, toB }));
+-            treeFragments = common.TreeFragment.applyChanges(previousFragments, changedRanges);
+-        }
+-        /* Parse the document into a lezer tree */
+-        const docToString = state.doc.toString();
+-        const parser = (_a = state.facet(language.language)) === null || _a === void 0 ? void 0 : _a.parser;
+-        const tree = parser ? parser.parse(docToString, treeFragments) : undefined;
+-        this._previousTree = tree;
+-        /* Highlight the document, and store the text and tags for each line */
+-        const highlighter = {
+-            style: (tags) => language.highlightingFor(state, tags),
+-        };
+-        let highlights = [];
+-        if (tree) {
+-            /**
+-             * The viewport renders a few extra lines above and below the editor view. To approximate
+-             * the lines visible in the minimap, we multiply the lines in the viewport by the scale multipliers.
+-             *
+-             * Based on the current scroll position, the minimap may show a larger portion of lines above or
+-             * below the lines currently in the editor view. On a long document, when the scroll position is
+-             * near the top of the document, the minimap will show a small number of lines above the lines
+-             * in the editor view, and a large number of lines below the lines in the editor view.
+-             *
+-             * To approximate this ratio, we can use the viewport scroll percentage
+-             *
+-             * ┌─────────────────────┐
+-             * │                     │
+-             * │   Extra viewport    │
+-             * │   buffer            │
+-             * ├─────────────────────┼───────┐
+-             * │                     │Minimap│
+-             * │                     │Gutter │
+-             * │                     ├───────┤
+-             * │    Editor View      │Scaled │
+-             * │                     │View   │
+-             * │                     │Overlay│
+-             * │                     ├───────┤
+-             * │                     │       │
+-             * │                     │       │
+-             * ├─────────────────────┼───────┘
+-             * │                     │
+-             * │    Extra viewport   │
+-             * │    buffer           │
+-             * └─────────────────────┘
+-             *
+-             **/
+-            const vpLineTop = state.doc.lineAt(this.view.viewport.from).number;
+-            const vpLineBottom = state.doc.lineAt(this.view.viewport.to).number;
+-            const vpLineCount = vpLineBottom - vpLineTop;
+-            const vpScroll = vpLineTop / (state.doc.lines - vpLineCount);
+-            const { SizeRatio, PixelMultiplier } = Scale;
+-            const mmLineCount = vpLineCount * SizeRatio * PixelMultiplier;
+-            const mmLineRatio = vpScroll * mmLineCount;
+-            const mmLineTop = Math.max(1, Math.floor(vpLineTop - mmLineRatio));
+-            const mmLineBottom = Math.min(vpLineBottom + Math.floor(mmLineCount - mmLineRatio), state.doc.lines);
+-            // Highlight the in-view lines synchronously
+-            highlight.highlightTree(tree, highlighter, (from, to, tags) => {
+-                highlights.push({ from, to, tags });
+-            }, state.doc.line(mmLineTop).from, state.doc.line(mmLineBottom).to);
+-        }
+-        // Update the map
+-        this.updateMapImpl(state, highlights);
+-        // Highlight the entire tree in an idle callback
+-        highlights = [];
+-        const highlightingCallback = () => {
+-            if (tree) {
+-                highlight.highlightTree(tree, highlighter, (from, to, tags) => {
+-                    highlights.push({ from, to, tags });
+-                });
+-                this.updateMapImpl(state, highlights);
+-                this._highlightingCallbackId = undefined;
+-            }
+-        };
+-        this._highlightingCallbackId =
+-            typeof window.requestIdleCallback !== "undefined"
+-                ? requestIdleCallback(highlightingCallback)
+-                : setTimeout(highlightingCallback);
+-    }
+-    updateMapImpl(state, highlights) {
+-        this.map.clear();
+-        const docToString = state.doc.toString();
+-        const highlightsIterator = highlights.values();
+-        let highlightPtr = highlightsIterator.next();
+-        for (const [index, line] of state.field(LinesState).entries()) {
+-            const spans = [];
+-            for (const span of line) {
+-                // Skip if it's a 0-length span
+-                if (span.from === span.to) {
+-                    continue;
+-                }
+-                // Append a placeholder for a folded span
+-                if (span.folded) {
+-                    spans.push({ text: "…", tags: "" });
+-                    continue;
+-                }
+-                let position = span.from;
+-                while (!highlightPtr.done && highlightPtr.value.from < span.to) {
+-                    const { from, to, tags } = highlightPtr.value;
+-                    // Iterate until our highlight is over the current span
+-                    if (to < position) {
+-                        highlightPtr = highlightsIterator.next();
+-                        continue;
+-                    }
+-                    // Append unstyled text before the highlight begins
+-                    if (from > position) {
+-                        spans.push({ text: docToString.slice(position, from), tags: "" });
+-                    }
+-                    // A highlight may start before and extend beyond the current span
+-                    const start = Math.max(from, span.from);
+-                    const end = Math.min(to, span.to);
+-                    // Append the highlighted text
+-                    spans.push({ text: docToString.slice(start, end), tags });
+-                    position = end;
+-                    // If the highlight continues beyond this span, break from this loop
+-                    if (to > end) {
+-                        break;
+-                    }
+-                    // Otherwise, move to the next highlight
+-                    highlightPtr = highlightsIterator.next();
+-                }
+-                // If there are remaining spans that did not get highlighted, append them unstyled
+-                if (position !== span.to) {
+-                    spans.push({
+-                        text: docToString.slice(position, span.to),
+-                        tags: "",
+-                    });
+-                }
+-            }
+-            // Lines are indexed beginning at 1 instead of 0
+-            const lineNumber = index + 1;
+-            this.map.set(lineNumber, spans);
+-        }
+     }
+     measure(context) {
+         const { color, font, lineHeight } = this.getFontInfo("");
+@@ -849,13 +672,10 @@
+         };
+     }
+     beforeDraw() {
+-        this._fontInfoMap.clear(); // TODO: Confirm this worked for theme changes or get rid of it because it's slow
++        this._fontInfoMap.clear();
++        this._displayText = this.view.state.facet(Config).displayText;
+     }
+-    drawLine(ctx, lineNumber) {
+-        const line = this.get(lineNumber);
+-        if (!line) {
+-            return;
+-        }
++    drawLine(ctx, line) {
+         let { context, charWidth, lineHeight, offsetX, offsetY } = ctx;
+         let prevInfo;
+         context.textBaseline = "ideographic";
+@@ -914,8 +734,8 @@
+         }
+         // Create a mock token wrapped in a cm-line
+         const mockToken = crelt__default["default"]("span", { class: tags });
+-        const mockLine = crelt__default["default"]("div", { class: "cm-line", style: "display: none" }, mockToken);
+-        this.view.contentDOM.appendChild(mockLine);
++        const mockLine = crelt__default["default"]("div", { class: "cm-content cm-line", style: "display: none" }, mockToken);
++        this.view.scrollDOM.appendChild(mockLine);
+         // Get style information and store it
+         const style = window.getComputedStyle(mockToken);
+         const lineHeight = parseFloat(style.lineHeight) / Scale.SizeRatio;
+@@ -926,7 +746,7 @@
+         };
+         this._fontInfoMap.set(tags, result);
+         // Clean up and return
+-        this.view.contentDOM.removeChild(mockLine);
++        this.view.scrollDOM.removeChild(mockLine);
+         return result;
+     }
+     themeChanged() {
+@@ -1016,7 +836,9 @@
+         }
+         this.inner = crelt__default["default"]("div", { class: "cm-minimap-inner" });
+         this.canvas = crelt__default["default"]("canvas");
+-        this.dom = config.create(view).dom;
++        const created = config.create(view);
++        this.dom = created.dom;
++        this.rows = created.rows;
+         this.dom.classList.add("cm-gutters");
+         this.dom.classList.add("cm-minimap-gutter");
+         this.inner.appendChild(this.canvas);
+@@ -1033,9 +855,11 @@
+         }
+     }
+     remove() {
+-        if (this.dom) {
+-            this.dom.remove();
+-        }
++        if (this.frame != null) cancelAnimationFrame(this.frame);
++        this.frame = null;
++        this.rows = null;
++        this.dom?.remove();
++        this.dom = null;
+     }
+     update(update) {
+         const prev = update.startState.facet(showMinimap);
+@@ -1048,10 +872,9 @@
+             this.create(update.view);
+         }
+         if (now) {
+-            this.text.update(update);
+             this.selection.update(update);
+             this.diagnostic.update(update);
+-            this.render();
++            this.render(false, update.transactions.some(tr => tr.reconfigured));
+         }
+     }
+     getWidth() {
+@@ -1062,7 +885,14 @@
+         }
+         return Scale.MaxWidth;
+     }
+-    render() {
++    scheduleRender() {
++        if (!this.dom || this.frame != null) return;
++        this.frame = requestAnimationFrame(() => {
++            this.frame = null;
++            this.render(true);
++        });
++    }
++    render(background, reconfigured = false) {
+         // If we don't have elements to draw to exit early
+         if (!this.dom || !this.canvas || !this.inner) {
+             return;
+@@ -1084,11 +914,19 @@
+         /* We need to get the correct font dimensions before this to measure characters */
+         const { charWidth, lineHeight } = this.text.measure(context);
+         let { startIndex, endIndex, offsetY } = this.canvasStartAndEndIndex(context, lineHeight);
+-        const gutters = this.view.state.facet(Config).gutters;
++        const state = this.view.state;
++        const lines = state.field(LinesState);
++        const columns = charWidth > 0 ? Math.ceil(this.canvas.width / charWidth) : 0;
++        endIndex = columns ? Math.min(endIndex, lines.length) : startIndex;
++        // Always sample the live view, including on continuation frames after edits.
++        const pending = this.rows.prepare({
++            state, tree: language.syntaxTree(state), lines, columns,
++            start: startIndex, end: endIndex, background,
++            reset: this.text.themeChanged() || reconfigured,
++        });
++        if (pending) this.scheduleRender();
++        const gutters = state.facet(Config).gutters;
+         for (let i = startIndex; i < endIndex; i++) {
+-            const lines = this.view.state.field(LinesState);
+-            if (i >= lines.length)
+-                break;
+             const drawContext = {
+                 offsetX: 0,
+                 offsetY,
+@@ -1106,7 +944,7 @@
+                 /* Small trailing buffer */
+                 drawContext.offsetX += 2;
+             }
+-            this.text.drawLine(drawContext, i + 1);
++            this.text.drawLine(drawContext, this.rows.line(i));
+             this.selection.drawLine(drawContext, i + 1);
+             this.diagnostic.drawLine(drawContext, i + 1);
+             offsetY += lineHeight;
+@@ -1152,7 +990,7 @@
+ }, {
+     eventHandlers: {
+         scroll() {
+-            requestAnimationFrame(() => this.render());
++            this.scheduleRender();
+         },
+     },
+     provide: (plugin) => {
 diff --git a/dist/index.js b/dist/index.js
-index c7c9a0406e1cfa2277ab6324fe47f70dd577e7c1..157dbbf0a62cd89877c54c06413aaf7d68a30e4f 100644
 --- a/dist/index.js
 +++ b/dist/index.js
-@@ -44,7 +44,7 @@ const Scale = {
+@@ -2,9 +2,7 @@
+ import { EditorView, ViewPlugin } from '@codemirror/view';
+ import crelt from 'crelt';
+ import { setDiagnosticsEffect, diagnosticCount, forEachDiagnostic } from '@codemirror/lint';
+-import { foldEffect, unfoldEffect, foldedRanges, language, highlightingFor } from '@codemirror/language';
+-import { highlightTree } from '@lezer/highlight';
+-import { TreeFragment } from '@lezer/common';
++import { foldEffect, unfoldEffect, foldedRanges, syntaxTree } from '@codemirror/language';
+ 
+ var __rest = (undefined && undefined.__rest) || function (s, e) {
+     var t = {};
+@@ -44,7 +42,7 @@
      // Downscale the editor contents by this ratio
      SizeRatio: 4,
      // Maximum width of the minimap in pixels
@@ -99,7 +527,7 @@ index c7c9a0406e1cfa2277ab6324fe47f70dd577e7c1..157dbbf0a62cd89877c54c06413aaf7d
  };
  
  const Theme$1 = /*@__PURE__*/EditorView.theme({
-@@ -99,10 +99,12 @@ const OverlayView = /*@__PURE__*/ViewPlugin.fromClass(class {
+@@ -99,10 +97,12 @@
          this.container = crelt("div", { class: "cm-minimap-overlay-container" });
          this.dom = crelt("div", { class: "cm-minimap-overlay" });
          this.container.appendChild(this.dom);
@@ -116,7 +544,7 @@ index c7c9a0406e1cfa2277ab6324fe47f70dd577e7c1..157dbbf0a62cd89877c54c06413aaf7d
          // Attach the overlay elements to the minimap
          const inner = view.dom.querySelector(".cm-minimap-inner");
          if (inner) {
-@@ -113,11 +115,38 @@ const OverlayView = /*@__PURE__*/ViewPlugin.fromClass(class {
+@@ -113,11 +113,38 @@
          this.computeHeight();
          this.computeTop();
      }
@@ -158,7 +586,7 @@ index c7c9a0406e1cfa2277ab6324fe47f70dd577e7c1..157dbbf0a62cd89877c54c06413aaf7d
              this.container.remove();
          }
      }
-@@ -194,6 +223,7 @@ const OverlayView = /*@__PURE__*/ViewPlugin.fromClass(class {
+@@ -194,6 +221,7 @@
              this._dragStartY = event.clientY;
              this._isDragging = true;
              this.container.classList.add("cm-minimap-overlay-active");
@@ -166,7 +594,7 @@ index c7c9a0406e1cfa2277ab6324fe47f70dd577e7c1..157dbbf0a62cd89877c54c06413aaf7d
              return;
          }
          // Updates the scroll position of the EditorView based on the
-@@ -214,6 +244,7 @@ const OverlayView = /*@__PURE__*/ViewPlugin.fromClass(class {
+@@ -214,6 +242,7 @@
              this._isDragging = false;
              this.container.classList.remove("cm-minimap-overlay-active");
          }
@@ -174,3 +602,463 @@ index c7c9a0406e1cfa2277ab6324fe47f70dd577e7c1..157dbbf0a62cd89877c54c06413aaf7d
      }
      onMouseMove(event) {
          if (!this._isDragging || !this.dom) {
+@@ -298,58 +327,32 @@
+ }
+ 
+ function computeLinesState(state) {
+-    var _a;
+-    if (!state.facet(Config).enabled) {
+-        return [];
+-    }
++    if (!state.facet(Config).enabled) return [];
+     const lines = [];
+-    const lineCursor = state.doc.iterLines();
+-    const foldedRangeCursor = foldedRanges(state).iter();
+-    let textOffset = 0;
+-    lineCursor.next();
+-    while (!lineCursor.done) {
+-        const lineText = lineCursor.value;
+-        let from = textOffset;
+-        let to = from + lineText.length;
+-        // Iterate through folded ranges until we're at or past the current line
+-        while (foldedRangeCursor.value && foldedRangeCursor.to < from) {
+-            foldedRangeCursor.next();
+-        }
+-        const { from: foldFrom, to: foldTo } = foldedRangeCursor;
+-        const lineStartInFold = from >= foldFrom && from < foldTo;
+-        const lineEndsInFold = to > foldFrom && to <= foldTo;
+-        if (lineStartInFold) {
+-            let lastLine = (_a = lines.pop()) !== null && _a !== void 0 ? _a : [];
+-            let lastRange = lastLine.pop();
+-            // If the last range is folded, we extend the folded range
+-            if (lastRange && lastRange.folded) {
+-                lastRange.to = foldTo;
+-            }
+-            // If we popped the last range, add it back
+-            if (lastRange) {
+-                lastLine.push(lastRange);
+-            }
+-            // If we didn't have a previous range, or the previous range wasn't folded add a new range
+-            if (!lastRange || !lastRange.folded) {
+-                lastLine.push({ from: foldFrom, to: foldTo, folded: true });
+-            }
+-            // If the line doesn't end in a fold, we add another token for the unfolded section
+-            if (!lineEndsInFold) {
+-                lastLine.push({ from: foldTo, to, folded: false });
+-            }
+-            lines.push(lastLine);
+-        }
+-        else if (lineEndsInFold) {
+-            lines.push([
+-                { from, to: foldFrom, folded: false },
+-                { from: foldFrom, to: foldTo, folded: true },
+-            ]);
+-        }
+-        else {
+-            lines.push([{ from, to, folded: false }]);
++    let cursor = state.doc.iterLines();
++    const folds = foldedRanges(state).iter();
++    let from = 0;
++    while (!cursor.next().done) {
++        const spans = [];
++        let to = from + cursor.value.length;
++        while (folds.value && folds.from <= to) {
++            if (folds.to > from) {
++                if (folds.from > from) spans.push({ from, to: folds.from, folded: false });
++                spans.push({ from: Math.max(from, folds.from), to: folds.to, folded: true });
++                from = folds.to;
++                // Jump to the last line of the fold without visiting hidden lines.
++                if (from > to) {
++                    const last = state.doc.lineAt(from);
++                    to = last.to;
++                    cursor = state.doc.iterLines(last.number);
++                    cursor.next();
++                }
++            }
++            folds.next();
+         }
+-        textOffset = to + 1;
+-        lineCursor.next();
++        if (from < to || !spans.length) spans.push({ from, to, folded: false });
++        lines.push(spans);
++        from = to + 1;
+     }
+     return lines;
+ }
+@@ -644,192 +647,12 @@
+     return new SelectionState(view);
+ }
+ 
+-class TextState extends LineBasedState {
++class TextState {
+     constructor(view) {
+-        super(view);
++        this.view = view;
+         this._fontInfoMap = new Map();
+         this._themeClasses = new Set(view.dom.classList.values());
+-        if (view.state.facet(Config).enabled) {
+-            this.updateImpl(view.state);
+-        }
+-    }
+-    shouldUpdate(update) {
+-        // If the doc changed
+-        if (update.docChanged) {
+-            return true;
+-        }
+-        // If configuration settings changed
+-        if (update.state.facet(Config) !== update.startState.facet(Config)) {
+-            return true;
+-        }
+-        // If the theme changed
+-        if (this.themeChanged()) {
+-            return true;
+-        }
+-        // If the folds changed
+-        if (foldsChanged(update.transactions)) {
+-            return true;
+-        }
+-        return false;
+-    }
+-    update(update) {
+-        if (!this.shouldUpdate(update)) {
+-            return;
+-        }
+-        if (this._highlightingCallbackId) {
+-            typeof window.requestIdleCallback !== "undefined"
+-                ? cancelIdleCallback(this._highlightingCallbackId)
+-                : clearTimeout(this._highlightingCallbackId);
+-        }
+-        this.updateImpl(update.state, update.changes);
+-    }
+-    updateImpl(state, changes) {
+-        var _a;
+-        this.map.clear();
+-        /* Store display text setting for rendering */
+-        this._displayText = state.facet(Config).displayText;
+-        /* If class list has changed, clear and recalculate the font info map */
+-        if (this.themeChanged()) {
+-            this._fontInfoMap.clear();
+-        }
+-        /* Incrementally parse the tree based on previous tree + changes */
+-        let treeFragments = undefined;
+-        if (this._previousTree && changes) {
+-            const previousFragments = TreeFragment.addTree(this._previousTree);
+-            const changedRanges = [];
+-            changes.iterChangedRanges((fromA, toA, fromB, toB) => changedRanges.push({ fromA, toA, fromB, toB }));
+-            treeFragments = TreeFragment.applyChanges(previousFragments, changedRanges);
+-        }
+-        /* Parse the document into a lezer tree */
+-        const docToString = state.doc.toString();
+-        const parser = (_a = state.facet(language)) === null || _a === void 0 ? void 0 : _a.parser;
+-        const tree = parser ? parser.parse(docToString, treeFragments) : undefined;
+-        this._previousTree = tree;
+-        /* Highlight the document, and store the text and tags for each line */
+-        const highlighter = {
+-            style: (tags) => highlightingFor(state, tags),
+-        };
+-        let highlights = [];
+-        if (tree) {
+-            /**
+-             * The viewport renders a few extra lines above and below the editor view. To approximate
+-             * the lines visible in the minimap, we multiply the lines in the viewport by the scale multipliers.
+-             *
+-             * Based on the current scroll position, the minimap may show a larger portion of lines above or
+-             * below the lines currently in the editor view. On a long document, when the scroll position is
+-             * near the top of the document, the minimap will show a small number of lines above the lines
+-             * in the editor view, and a large number of lines below the lines in the editor view.
+-             *
+-             * To approximate this ratio, we can use the viewport scroll percentage
+-             *
+-             * ┌─────────────────────┐
+-             * │                     │
+-             * │   Extra viewport    │
+-             * │   buffer            │
+-             * ├─────────────────────┼───────┐
+-             * │                     │Minimap│
+-             * │                     │Gutter │
+-             * │                     ├───────┤
+-             * │    Editor View      │Scaled │
+-             * │                     │View   │
+-             * │                     │Overlay│
+-             * │                     ├───────┤
+-             * │                     │       │
+-             * │                     │       │
+-             * ├─────────────────────┼───────┘
+-             * │                     │
+-             * │    Extra viewport   │
+-             * │    buffer           │
+-             * └─────────────────────┘
+-             *
+-             **/
+-            const vpLineTop = state.doc.lineAt(this.view.viewport.from).number;
+-            const vpLineBottom = state.doc.lineAt(this.view.viewport.to).number;
+-            const vpLineCount = vpLineBottom - vpLineTop;
+-            const vpScroll = vpLineTop / (state.doc.lines - vpLineCount);
+-            const { SizeRatio, PixelMultiplier } = Scale;
+-            const mmLineCount = vpLineCount * SizeRatio * PixelMultiplier;
+-            const mmLineRatio = vpScroll * mmLineCount;
+-            const mmLineTop = Math.max(1, Math.floor(vpLineTop - mmLineRatio));
+-            const mmLineBottom = Math.min(vpLineBottom + Math.floor(mmLineCount - mmLineRatio), state.doc.lines);
+-            // Highlight the in-view lines synchronously
+-            highlightTree(tree, highlighter, (from, to, tags) => {
+-                highlights.push({ from, to, tags });
+-            }, state.doc.line(mmLineTop).from, state.doc.line(mmLineBottom).to);
+-        }
+-        // Update the map
+-        this.updateMapImpl(state, highlights);
+-        // Highlight the entire tree in an idle callback
+-        highlights = [];
+-        const highlightingCallback = () => {
+-            if (tree) {
+-                highlightTree(tree, highlighter, (from, to, tags) => {
+-                    highlights.push({ from, to, tags });
+-                });
+-                this.updateMapImpl(state, highlights);
+-                this._highlightingCallbackId = undefined;
+-            }
+-        };
+-        this._highlightingCallbackId =
+-            typeof window.requestIdleCallback !== "undefined"
+-                ? requestIdleCallback(highlightingCallback)
+-                : setTimeout(highlightingCallback);
+     }
+-    updateMapImpl(state, highlights) {
+-        this.map.clear();
+-        const docToString = state.doc.toString();
+-        const highlightsIterator = highlights.values();
+-        let highlightPtr = highlightsIterator.next();
+-        for (const [index, line] of state.field(LinesState).entries()) {
+-            const spans = [];
+-            for (const span of line) {
+-                // Skip if it's a 0-length span
+-                if (span.from === span.to) {
+-                    continue;
+-                }
+-                // Append a placeholder for a folded span
+-                if (span.folded) {
+-                    spans.push({ text: "…", tags: "" });
+-                    continue;
+-                }
+-                let position = span.from;
+-                while (!highlightPtr.done && highlightPtr.value.from < span.to) {
+-                    const { from, to, tags } = highlightPtr.value;
+-                    // Iterate until our highlight is over the current span
+-                    if (to < position) {
+-                        highlightPtr = highlightsIterator.next();
+-                        continue;
+-                    }
+-                    // Append unstyled text before the highlight begins
+-                    if (from > position) {
+-                        spans.push({ text: docToString.slice(position, from), tags: "" });
+-                    }
+-                    // A highlight may start before and extend beyond the current span
+-                    const start = Math.max(from, span.from);
+-                    const end = Math.min(to, span.to);
+-                    // Append the highlighted text
+-                    spans.push({ text: docToString.slice(start, end), tags });
+-                    position = end;
+-                    // If the highlight continues beyond this span, break from this loop
+-                    if (to > end) {
+-                        break;
+-                    }
+-                    // Otherwise, move to the next highlight
+-                    highlightPtr = highlightsIterator.next();
+-                }
+-                // If there are remaining spans that did not get highlighted, append them unstyled
+-                if (position !== span.to) {
+-                    spans.push({
+-                        text: docToString.slice(position, span.to),
+-                        tags: "",
+-                    });
+-                }
+-            }
+-            // Lines are indexed beginning at 1 instead of 0
+-            const lineNumber = index + 1;
+-            this.map.set(lineNumber, spans);
+-        }
+-    }
+     measure(context) {
+         const { color, font, lineHeight } = this.getFontInfo("");
+         context.textBaseline = "ideographic";
+@@ -841,13 +664,10 @@
+         };
+     }
+     beforeDraw() {
+-        this._fontInfoMap.clear(); // TODO: Confirm this worked for theme changes or get rid of it because it's slow
++        this._fontInfoMap.clear();
++        this._displayText = this.view.state.facet(Config).displayText;
+     }
+-    drawLine(ctx, lineNumber) {
+-        const line = this.get(lineNumber);
+-        if (!line) {
+-            return;
+-        }
++    drawLine(ctx, line) {
+         let { context, charWidth, lineHeight, offsetX, offsetY } = ctx;
+         let prevInfo;
+         context.textBaseline = "ideographic";
+@@ -906,8 +726,8 @@
+         }
+         // Create a mock token wrapped in a cm-line
+         const mockToken = crelt("span", { class: tags });
+-        const mockLine = crelt("div", { class: "cm-line", style: "display: none" }, mockToken);
+-        this.view.contentDOM.appendChild(mockLine);
++        const mockLine = crelt("div", { class: "cm-content cm-line", style: "display: none" }, mockToken);
++        this.view.scrollDOM.appendChild(mockLine);
+         // Get style information and store it
+         const style = window.getComputedStyle(mockToken);
+         const lineHeight = parseFloat(style.lineHeight) / Scale.SizeRatio;
+@@ -918,7 +738,7 @@
+         };
+         this._fontInfoMap.set(tags, result);
+         // Clean up and return
+-        this.view.contentDOM.removeChild(mockLine);
++        this.view.scrollDOM.removeChild(mockLine);
+         return result;
+     }
+     themeChanged() {
+@@ -1008,7 +828,9 @@
+         }
+         this.inner = crelt("div", { class: "cm-minimap-inner" });
+         this.canvas = crelt("canvas");
+-        this.dom = config.create(view).dom;
++        const created = config.create(view);
++        this.dom = created.dom;
++        this.rows = created.rows;
+         this.dom.classList.add("cm-gutters");
+         this.dom.classList.add("cm-minimap-gutter");
+         this.inner.appendChild(this.canvas);
+@@ -1025,9 +847,11 @@
+         }
+     }
+     remove() {
+-        if (this.dom) {
+-            this.dom.remove();
+-        }
++        if (this.frame != null) cancelAnimationFrame(this.frame);
++        this.frame = null;
++        this.rows = null;
++        this.dom?.remove();
++        this.dom = null;
+     }
+     update(update) {
+         const prev = update.startState.facet(showMinimap);
+@@ -1040,10 +864,9 @@
+             this.create(update.view);
+         }
+         if (now) {
+-            this.text.update(update);
+             this.selection.update(update);
+             this.diagnostic.update(update);
+-            this.render();
++            this.render(false, update.transactions.some(tr => tr.reconfigured));
+         }
+     }
+     getWidth() {
+@@ -1054,7 +877,14 @@
+         }
+         return Scale.MaxWidth;
+     }
+-    render() {
++    scheduleRender() {
++        if (!this.dom || this.frame != null) return;
++        this.frame = requestAnimationFrame(() => {
++            this.frame = null;
++            this.render(true);
++        });
++    }
++    render(background, reconfigured = false) {
+         // If we don't have elements to draw to exit early
+         if (!this.dom || !this.canvas || !this.inner) {
+             return;
+@@ -1076,11 +906,19 @@
+         /* We need to get the correct font dimensions before this to measure characters */
+         const { charWidth, lineHeight } = this.text.measure(context);
+         let { startIndex, endIndex, offsetY } = this.canvasStartAndEndIndex(context, lineHeight);
+-        const gutters = this.view.state.facet(Config).gutters;
++        const state = this.view.state;
++        const lines = state.field(LinesState);
++        const columns = charWidth > 0 ? Math.ceil(this.canvas.width / charWidth) : 0;
++        endIndex = columns ? Math.min(endIndex, lines.length) : startIndex;
++        // Always sample the live view, including on continuation frames after edits.
++        const pending = this.rows.prepare({
++            state, tree: syntaxTree(state), lines, columns,
++            start: startIndex, end: endIndex, background,
++            reset: this.text.themeChanged() || reconfigured,
++        });
++        if (pending) this.scheduleRender();
++        const gutters = state.facet(Config).gutters;
+         for (let i = startIndex; i < endIndex; i++) {
+-            const lines = this.view.state.field(LinesState);
+-            if (i >= lines.length)
+-                break;
+             const drawContext = {
+                 offsetX: 0,
+                 offsetY,
+@@ -1098,7 +936,7 @@
+                 /* Small trailing buffer */
+                 drawContext.offsetX += 2;
+             }
+-            this.text.drawLine(drawContext, i + 1);
++            this.text.drawLine(drawContext, this.rows.line(i));
+             this.selection.drawLine(drawContext, i + 1);
+             this.diagnostic.drawLine(drawContext, i + 1);
+             offsetY += lineHeight;
+@@ -1144,7 +982,7 @@
+ }, {
+     eventHandlers: {
+         scroll() {
+-            requestAnimationFrame(() => this.render());
++            this.scheduleRender();
+         },
+     },
+     provide: (plugin) => {
+diff --git a/dist/index.d.ts b/dist/index.d.ts
+--- a/dist/index.d.ts
++++ b/dist/index.d.ts
+@@ -1,5 +1,6 @@
+-import { Facet } from '@codemirror/state';
++import { EditorState, Facet } from '@codemirror/state';
+ import { DOMEventMap, EditorView } from '@codemirror/view';
++import { Tree } from '@lezer/common';
+ 
+ type Line = number;
+ type Color = string;
+@@ -31,12 +32,31 @@
+     gutters?: Array<Gutter>;
+ };
+ 
++type MinimapRange = { from: number; to: number; folded: boolean };
++type MinimapLine = readonly [MinimapRange, ...MinimapRange[]];
++interface MinimapWindow {
++    state: EditorState;
++    tree: Tree;
++    lines: readonly MinimapLine[];
++    /** Zero-based half-open range of displayed rows. */
++    start: number;
++    end: number;
++    columns: number;
++    reset: boolean;
++    /** Only true on animation frames, never during a view update. */
++    background: boolean;
++}
+ interface MinimapConfig extends Omit<Options, "enabled"> {
+     /**
+      * A function that creates the element that contains the minimap
+      */
+     create: (view: EditorView) => {
+         dom: HTMLElement;
++        rows: {
++            /** Return true to continue on the next animation frame. */
++            prepare(window: MinimapWindow): boolean;
++            line(index: number): readonly { text: string; tags: string }[];
++        };
+     };
+ }
+ /**
+@@ -47,4 +67,4 @@
+  */
+ declare const showMinimap: Facet<MinimapConfig | null, MinimapConfig | null>;
+ 
+-export { MinimapConfig, showMinimap };
++export { MinimapConfig, MinimapLine, MinimapWindow, showMinimap };

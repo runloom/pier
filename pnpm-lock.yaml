@@ -10,7 +10,7 @@ overrides:
 patchedDependencies:
   '@pierre/diffs@1.2.12': cd7c8aa6dd1cb29dfbea88449d7a4d133e35b55eb774b2ac720f676b51420ade
   '@pierre/trees@1.0.0-beta.5': d3da6f272bafe1877309fdef19da50969fcd302a317133fa20e2f8809946c14b
-  '@replit/codemirror-minimap@0.5.2': 31b884b79f427644be2ff88ca70dcb5f1ab266284948040919df23763adaf5f4
+  '@replit/codemirror-minimap@0.5.2': b6a03e9beb1d4b656fd41cfcf8d6c8c87c88e4176a966553ce221b64744dd2cd
   dockview-core@7.0.2: 4f7ee324bbb2d21bf132ea8a61d8554f71ecfef53139cb23fe8b1a8b70098d90
 
 importers:
@@ -124,7 +124,7 @@ importers:
         version: 6.0.0(@codemirror/autocomplete@6.20.3)(@codemirror/lang-css@6.3.1)(@codemirror/lang-html@6.4.11)(@codemirror/lang-javascript@6.2.5)(@codemirror/language@6.12.4)(@codemirror/state@6.7.1)(@codemirror/view@6.43.6)(@lezer/common@1.5.2)(@lezer/highlight@1.2.3)(@lezer/javascript@1.5.4)(@lezer/lr@1.4.10)
       '@replit/codemirror-minimap':
         specifier: 0.5.2
-        version: 0.5.2(patch_hash=31b884b79f427644be2ff88ca70dcb5f1ab266284948040919df23763adaf5f4)(@codemirror/language@6.12.4)(@codemirror/lint@6.9.7)(@codemirror/state@6.7.1)(@codemirror/view@6.43.6)(@lezer/common@1.5.2)(@lezer/highlight@1.2.3)
+        version: 0.5.2(patch_hash=b6a03e9beb1d4b656fd41cfcf8d6c8c87c88e4176a966553ce221b64744dd2cd)(@codemirror/language@6.12.4)(@codemirror/lint@6.9.7)(@codemirror/state@6.7.1)(@codemirror/view@6.43.6)(@lezer/common@1.5.2)(@lezer/highlight@1.2.3)
       '@shikijs/themes':
         specifier: ^4.3.1
         version: 4.3.1
@@ -9187,7 +9187,7 @@ snapshots:
       '@lezer/javascript': 1.5.4
       '@lezer/lr': 1.4.10
 
-  '@replit/codemirror-minimap@0.5.2(patch_hash=31b884b79f427644be2ff88ca70dcb5f1ab266284948040919df23763adaf5f4)(@codemirror/language@6.12.4)(@codemirror/lint@6.9.7)(@codemirror/state@6.7.1)(@codemirror/view@6.43.6)(@lezer/common@1.5.2)(@lezer/highlight@1.2.3)':
+  '@replit/codemirror-minimap@0.5.2(patch_hash=b6a03e9beb1d4b656fd41cfcf8d6c8c87c88e4176a966553ce221b64744dd2cd)(@codemirror/language@6.12.4)(@codemirror/lint@6.9.7)(@codemirror/state@6.7.1)(@codemirror/view@6.43.6)(@lezer/common@1.5.2)(@lezer/highlight@1.2.3)':
     dependencies:
       '@codemirror/language': 6.12.4
       '@codemirror/lint': 6.9.7

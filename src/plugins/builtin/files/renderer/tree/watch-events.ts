@@ -1,5 +1,10 @@
 import type { FileWatchEvent } from "@shared/contracts/file/watch.ts";
-import { getFilesTreeSnapshot, removeFilesTreeEntry } from "./store.ts";
+import { startFilesPhase } from "../hang-breadcrumb.ts";
+import {
+  getFilesTreeSnapshot,
+  removeFilesTreeEntries,
+  setFilesTreeWatchCoverage,
+} from "./store.ts";
 import { parentDirectoryPath } from "./store-ops.ts";
 import type { FilesTreeList } from "./visibility.ts";
 import {
@@ -120,6 +125,7 @@ export function applyFilesTreeWatchEvent(
   const snapshot = getFilesTreeSnapshot(root);
   let needsRootReload = false;
   let needsSentinelReload = false;
+  const deletedPaths = new Set<string>();
   const parentsToRefresh = new Set<string>();
   const directoriesToRefresh = new Set<string>();
   const createdKnownDirectories = new Set<string>();
@@ -132,7 +138,7 @@ export function applyFilesTreeWatchEvent(
 
     if (change.kind === "deleted") {
       if (snapshot.entriesByPath.has(change.path)) {
-        removeFilesTreeEntry(root, change.path);
+        deletedPaths.add(change.path);
       }
       // 删除可能发生在父目录加载期间；旧 listing 随后可能把条目加回来。
       if (parentPathRefreshable(snapshot, change.path)) {
@@ -177,6 +183,19 @@ export function applyFilesTreeWatchEvent(
       addParentRefresh(change.path, parentsToRefresh) || needsRootReload;
   }
 
+  if (deletedPaths.size > 0) {
+    const end = startFilesPhase("tree-refresh");
+    try {
+      removeFilesTreeEntries(root, deletedPaths);
+    } finally {
+      end();
+    }
+  }
+
+  if (needsSentinelReload) {
+    setFilesTreeWatchCoverage(root, null);
+  }
+
   (async () => {
     // 真实路径事件比哨兵精确；同批里已有真实路径时，不再叠加一次整树重载。
     const hasRealPathChange = event.changes.some(
@@ -185,14 +204,18 @@ export function applyFilesTreeWatchEvent(
     if (needsSentinelReload && !hasRealPathChange) {
       scheduleSentinelRootReload(root, list, fallbackError);
     }
-    const parentRefreshes = [...parentsToRefresh].map((parentPath) =>
-      refreshFilesTreeDirectoryAfterPendingLoad(root, parentPath, list)
-    );
+    const parentRefreshes = [...parentsToRefresh].map(async (parentPath) => {
+      // 父级读取期间取消新建占位会使结果失效。只有成功合入的 listing
+      // 才覆盖同批的目录 changed，created 仍需在父级确认类型后处理。
+      if (
+        await refreshFilesTreeDirectoryAfterPendingLoad(root, parentPath, list)
+      ) {
+        directoriesToRefresh.delete(parentPath);
+      }
+    });
     if (needsRootReload) {
       parentRefreshes.push(
-        refreshFilesTreeRootAfterPendingLoad(root, list, fallbackError).then(
-          () => ({ ok: true }) as const
-        )
+        refreshFilesTreeRootAfterPendingLoad(root, list, fallbackError)
       );
     }
     await Promise.all(parentRefreshes);

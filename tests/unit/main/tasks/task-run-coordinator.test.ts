@@ -25,6 +25,50 @@ function launch(
 }
 
 describe("task run coordinator", () => {
+  it("retains the native panel and accepts its exit if the renderer acknowledgement is lost", async () => {
+    const coordinator = createTaskRunCoordinator({
+      openTerminal: async (_plan, _runId, bind) => {
+        bind({ panelId: "started", windowId: "owner" });
+        throw new Error("renderer disconnected");
+      },
+    });
+    const result = await coordinator.start({
+      launches: [launch("test", "test")],
+      projectRootPath: "/repo",
+      rootTaskId: "test",
+    });
+    expect(result.panelIds).toEqual(["started"]);
+    expect(coordinator.runsSnapshot("owner").runs[result.runId]?.status).toBe(
+      "running"
+    );
+    await expect(
+      coordinator.completePanel("started", 0, "owner", result.runId)
+    ).resolves.toMatchObject({ status: "succeeded" });
+  });
+
+  it("does not reattach a fast exit on a late open result", async () => {
+    const coordinator = createTaskRunCoordinator();
+    const result = await coordinator.start({
+      launches: [launch("test", "test")],
+      projectRootPath: "/repo",
+      rootTaskId: "test",
+      openTerminal: async (_plan, runId, bind) => {
+        const opened = { panelId: "quick", windowId: "owner" };
+        bind(opened);
+        await coordinator.completePanel("quick", 7, "owner", runId);
+        return opened;
+      },
+    });
+    expect(result.panelIds).toEqual(["quick"]);
+    expect(result.snapshot.nodes.test).toMatchObject({
+      status: "failed",
+      exitCode: 7,
+    });
+    await expect(
+      coordinator.completePanel("quick", 0, "owner", result.runId)
+    ).resolves.toBeNull();
+  });
+
   it("rejects a completion carrying the run id replaced in the same panel", async () => {
     const coordinator = createTaskRunCoordinator({
       openTerminal: async () => ({

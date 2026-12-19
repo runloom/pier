@@ -397,6 +397,7 @@ describe("files-tree-store", () => {
 
     await expect(regularLoad).resolves.toEqual({ ok: true });
     await expect(searchLoad).resolves.toEqual({
+      applied: true,
       discoveredDirectoryPaths: ["src/styles"],
       result: { ok: true },
     });

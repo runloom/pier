@@ -2,23 +2,22 @@ import type { Text, Transaction } from "@codemirror/state";
 import { type Extension, StateField } from "@codemirror/state";
 import { showMinimap } from "@replit/codemirror-minimap";
 import { gitGutterField } from "./git-gutter.ts";
+import { MinimapRows } from "./minimap/rows.ts";
 
 /**
  * 源码编辑器右侧缩略图。
  * gutters 单轨镜像 SCM 行级变更（与左侧 git gutter 同一 field）；
  * 颜色已在 setGitGutterMarkers 边界解析为具体色值。
  *
- * minimap 库按「全量 parse + 全量高亮 + 整行 fillText」工作：大文档或超长单行
- * （node_modules 的 minified bundle、生成产物）会把主线程打满——缩略图画不出来，
- * 编辑器也滚不动。这里按文档规模门控：超限文档把 facet 置 null，库会在同一事务
- * 内 remove 掉 minimap DOM（卸载先于 parse，不会卡在半路）。
+ * 缩略图按画布覆盖的行块分帧高亮。仍要限制全文行索引和超长行的
+ * 成本，超限文档在同一事务卸载缩略图。
  */
 
-/** 总量门槛：超过后全量 parse/高亮的同步成本不可接受。 */
+/** 控制缩略图行索引持有的文本规模。 */
 const MAX_MINIMAP_DOC_LENGTH = 1_500_000;
-/** 行数门槛：LinesState / updateMap 随行数线性增长。 */
+/** 行数门槛：LinesState 随行数线性增长。 */
 const MAX_MINIMAP_LINES = 50_000;
-/** 单行门槛：minified 单行会让 fillText 收到整段超长字符串。 */
+/** 单行门槛：压缩产物无需建立缩略图索引。 */
 const MAX_MINIMAP_LINE_LENGTH = 20_000;
 
 function passesQuickGates(doc: Text): boolean {
@@ -93,7 +92,10 @@ const minimapEligibilityField = StateField.define<boolean>({
     showMinimap.compute([field, gitGutterField], (state) =>
       state.field(field)
         ? {
-            create: () => ({ dom: document.createElement("div") }),
+            create: () => ({
+              dom: document.createElement("div"),
+              rows: new MinimapRows(),
+            }),
             // VS Code default is character-like rendering; blocks is thicker and more intrusive.
             displayText: "characters" as const,
             gutters: [state.field(gitGutterField).minimapGutter],

@@ -13,10 +13,13 @@ import {
   panelKindSchema,
 } from "@shared/contracts/panel.ts";
 import type { ProjectPreferences } from "@shared/contracts/preferences.ts";
+import type { RendererCommandResult } from "@shared/contracts/renderer-command.ts";
+import type { TaskPanelRef } from "@shared/contracts/tasks.ts";
 import type {
   ResolvedTerminalLaunchOptions,
   TerminalLaunchOptions,
 } from "@shared/contracts/terminal/launch.ts";
+import { nativeTerminalProcesses } from "../../ipc/terminal/process/registry.ts";
 import { resolveAgentLaunch } from "../../services/agents/launch.ts";
 import type { LocalEnvironmentService } from "../../services/local-environments-service.ts";
 import { resolveProjectEnvForSpawn } from "../../services/process-environment/resolve-project-env.ts";
@@ -315,7 +318,9 @@ export async function executeTerminalOpenCommand(
   requestId: string,
   command: Extract<PierCommand, { type: "terminal.open" }>,
   services: PanelCommandServices,
-  options: TerminalOpenOptions = {}
+  options: TerminalOpenOptions & {
+    onTaskCreated?: (ref: TaskPanelRef) => void;
+  } = {}
 ): Promise<PierCommandResult> {
   const target = resolveTerminalOpenTarget(
     command,
@@ -330,6 +335,9 @@ export async function executeTerminalOpenCommand(
     );
   }
 
+  const electronWindowId = options.task && target.window.electronWindowId;
+  const rendererCurrent =
+    electronWindowId && nativeTerminalProcesses.rendererGuard(electronWindowId);
   const rawLaunch = command.launch ?? {};
   const resolved = await resolveTerminalLaunchBase(rawLaunch, services);
   if ("error" in resolved) {
@@ -363,25 +371,36 @@ export async function executeTerminalOpenCommand(
   const launchId = await wrapAndRegisterLaunch(launch, (next) =>
     services.terminalLaunches.register(next)
   );
-  let result: Awaited<ReturnType<typeof services.rendererCommand.execute>>;
-  try {
-    result = await services.rendererCommand.execute(
-      rendererTerminalOpenCommand({
-        command,
-        context,
-        launchId,
-        options: {
-          ...options,
-          ...(command.initialInput === undefined
-            ? {}
-            : { initialInput: command.initialInput }),
-          ...(launch.agentId
-            ? { exitPresentation: AGENT_TERMINAL_EXIT_PRESENTATION }
-            : {}),
-        },
-        windowId: target.window.id,
-      })
+  if (rendererCurrent && !rendererCurrent()) {
+    await services.terminalLaunches.discard(launchId);
+    return commandFailure(
+      requestId,
+      "platform_unavailable",
+      "renderer lost before task launch"
     );
+  }
+  let result: RendererCommandResult;
+  try {
+    const open = rendererTerminalOpenCommand({
+      command,
+      context,
+      launchId,
+      options: {
+        ...options,
+        ...(command.initialInput === undefined
+          ? {}
+          : { initialInput: command.initialInput }),
+        ...(launch.agentId
+          ? { exitPresentation: AGENT_TERMINAL_EXIT_PRESENTATION }
+          : {}),
+      },
+      windowId: target.window.id,
+    });
+    result = electronWindowId
+      ? await services.rendererCommand.execute(open, {
+          taskLaunch: { electronWindowId, onCreated: options.onTaskCreated },
+        })
+      : await services.rendererCommand.execute(open);
   } catch (err) {
     await services.terminalLaunches.discard(launchId);
     throw err;
@@ -395,7 +414,12 @@ export async function executeTerminalOpenCommand(
     );
   }
   if (context) {
-    await services.panelContexts.recordRecent(context);
+    const recent = services.panelContexts.recordRecent(context);
+    if (options.task)
+      recent.catch((error: unknown) =>
+        console.error("[tasks] record panel context failed:", error)
+      );
+    else await recent;
   }
   return commandSuccess(
     requestId,

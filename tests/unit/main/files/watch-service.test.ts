@@ -1,5 +1,5 @@
 import { EventEmitter } from "node:events";
-import { existsSync } from "node:fs";
+import { existsSync, type FSWatcher } from "node:fs";
 import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,6 +8,7 @@ import {
   FILE_WATCH_PROBE_CONCURRENCY,
   type FsWatchFn,
 } from "@main/services/files/watch-service.ts";
+import type { FileWatchEvent } from "@shared/contracts/file/watch.ts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 class FakeWatcher extends EventEmitter {
@@ -16,6 +17,14 @@ class FakeWatcher extends EventEmitter {
 
 const pathExists = async (absolutePath: string): Promise<boolean> =>
   existsSync(absolutePath);
+
+function changesOnly(listener: (event: FileWatchEvent) => void) {
+  return (event: FileWatchEvent) => {
+    if (event.changes.length > 0) {
+      listener(event);
+    }
+  };
+}
 
 describe("createFileWatchService", () => {
   afterEach(() => {
@@ -75,11 +84,84 @@ describe("createFileWatchService", () => {
       pollMs: 100,
     });
     const listener = vi.fn();
-    const stop = service.watch(root, listener);
+    const stop = service.watch(root, changesOnly(listener));
 
     await vi.advanceTimersByTimeAsync(500);
 
     expect(listener).not.toHaveBeenCalled();
+    stop();
+    service.dispose();
+  });
+
+  it("reports effective exclusions and loss of coverage without fabricating a file change", async () => {
+    vi.useFakeTimers();
+    const root = "/repo";
+    const watcher = new FakeWatcher();
+    const service = createFileWatchService({
+      debounceMs: 10,
+      fsWatch: (_root, _options, listener) => {
+        watcher.on("change", listener);
+        return watcher as unknown as FSWatcher;
+      },
+      pathExists: async () => true,
+      pollMs: 100,
+      retryMs: 50,
+    });
+    const statuses: FileWatchEvent["coverage"][] = [];
+    const changes: string[] = [];
+    const stop = service.watch(root, (event) => {
+      if (event.coverage !== undefined) statuses.push(event.coverage);
+      for (const change of event.changes) changes.push(change.path);
+    });
+    expect(statuses).toEqual([{ excludes: [] }]);
+    const stopExtra = service.watch(`${root}/`, vi.fn(), {
+      excludes: ["generated", "foo/bar", ""],
+    });
+    expect(statuses.at(-1)).toEqual({ excludes: ["generated"] });
+    for (const segment of [
+      "dist",
+      "coverage",
+      ".next",
+      "generated",
+      "dist-extra",
+    ]) {
+      watcher.emit("change", "rename", `pkg/${segment}/a.js`);
+    }
+    await vi.advanceTimersByTimeAsync(10);
+    expect(changes).toEqual(["pkg/dist-extra/a.js"]);
+    stopExtra();
+    expect(statuses.at(-1)).toEqual({ excludes: [] });
+    watcher.emit("error", new Error("unavailable"));
+    expect(statuses.at(-1)).toBeNull();
+    await vi.advanceTimersByTimeAsync(50);
+    expect(statuses.at(-1)).toEqual({ excludes: [] });
+    expect(changes).toEqual(["pkg/dist-extra/a.js"]);
+    stop();
+    service.dispose();
+  });
+
+  it("restores coverage after a queued polling sentinel is delivered late", async () => {
+    vi.useFakeTimers();
+    const watcher = new FakeWatcher();
+    const service = createFileWatchService({
+      debounceMs: 20,
+      fsWatch: () => watcher as unknown as FSWatcher,
+      pollMs: 30,
+      retryMs: 40,
+    });
+    const events: FileWatchEvent[] = [];
+    const stop = service.watch("/repo", (event) => events.push(event));
+    watcher.emit("error", new Error("watch lost"));
+    await vi.advanceTimersByTimeAsync(50);
+    const sentinel = events.findIndex((event) =>
+      event.changes.some(({ path }) => path === ".")
+    );
+    expect(sentinel).toBeGreaterThan(0);
+    expect(
+      events
+        .slice(sentinel + 1)
+        .some((event) => event.coverage?.excludes.length === 0)
+    ).toBe(true);
     stop();
     service.dispose();
   });
@@ -98,7 +180,7 @@ describe("createFileWatchService", () => {
       pollMs: 100,
     });
     const listener = vi.fn();
-    const stop = service.watch(root, listener);
+    const stop = service.watch(root, changesOnly(listener));
 
     await vi.advanceTimersByTimeAsync(150);
 
@@ -126,7 +208,7 @@ describe("createFileWatchService", () => {
       retryMs: 600_000,
     });
     const listener = vi.fn();
-    const stop = service.watch(root, listener);
+    const stop = service.watch(root, changesOnly(listener));
 
     // 首档 100ms，之后每档翻倍：100 → 300 → 700 → 1500。
     await vi.advanceTimersByTimeAsync(110);
@@ -172,7 +254,7 @@ describe("createFileWatchService", () => {
       retryMs: 1000,
     });
     const listener = vi.fn();
-    const stop = service.watch(root, listener);
+    const stop = service.watch(root, changesOnly(listener));
 
     await vi.advanceTimersByTimeAsync(110);
     expect(listener).toHaveBeenCalledTimes(1);
@@ -257,7 +339,7 @@ describe("createFileWatchService", () => {
       pollMs: 60_000,
     });
     const listener = vi.fn();
-    const stop = service.watch(root, listener);
+    const stop = service.watch(root, changesOnly(listener));
     watchers[0]?.emit("change", "change", "node_modules/pkg/index.js");
     await vi.advanceTimersByTimeAsync(30);
     expect(listener).not.toHaveBeenCalled();
@@ -330,9 +412,12 @@ describe("createFileWatchService", () => {
       pollMs: 60_000,
     });
     const events: string[][] = [];
-    const stop = service.watch(root, (event) => {
-      events.push(event.changes.map((change) => change.path));
-    });
+    const stop = service.watch(
+      root,
+      changesOnly((event) => {
+        events.push(event.changes.map((change) => change.path));
+      })
+    );
     const total = FILE_WATCH_PROBE_CONCURRENCY * 3;
     const paths = Array.from({ length: total }, (_, index) => `f-${index}.ts`);
     for (const path of paths) {
@@ -381,12 +466,15 @@ describe("createFileWatchService", () => {
     });
     const batches: Array<{ at: number; paths: string[] }> = [];
     const start = Date.now();
-    const stop = service.watch(root, (event) => {
-      batches.push({
-        at: Date.now() - start,
-        paths: event.changes.map((change) => change.path),
-      });
-    });
+    const stop = service.watch(
+      root,
+      changesOnly((event) => {
+        batches.push({
+          at: Date.now() - start,
+          paths: event.changes.map((change) => change.path),
+        });
+      })
+    );
 
     watchers[0]?.emit("change", "change", "slow.ts");
     await vi.advanceTimersByTimeAsync(50);

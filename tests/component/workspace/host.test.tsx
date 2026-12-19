@@ -336,6 +336,49 @@ describe("WorkspaceHost", () => {
     expect(DockviewReact).toHaveBeenCalled();
   });
 
+  it("restores a missing live shell next to a saved terminal without replaying its command", async () => {
+    const existing = createPanel({
+      component: "terminal",
+      id: "terminal-saved",
+      isActive: true,
+    });
+    const panels = [existing];
+    const { api } = createDockviewApi(panels, existing);
+    vi.mocked(window.pier.window.getContext).mockResolvedValue({
+      mode: "restore",
+      recordId: "record-current",
+      windowId: "main",
+      liveTerminalPanelIds: ["terminal-saved", "terminal-before-flush"],
+    });
+    const group = { panels, activePanel: existing };
+    Object.defineProperty(api, "activeGroup", { get: () => group });
+    vi.mocked(api.addPanel).mockImplementation(({ id }) => {
+      const panel = createPanel({ component: "terminal", id });
+      panels.push(panel);
+      return panel as never;
+    });
+    render(<WorkspaceHost />);
+    await completeHostReady(api);
+    expect(api.addPanel).toHaveBeenCalledExactlyOnceWith({
+      component: "terminal",
+      id: "terminal-before-flush",
+      inactive: true,
+      position: { direction: "within", index: 1, referenceGroup: group },
+      title: "Terminal",
+    });
+    expect(window.pier.terminal.reconcile).toHaveBeenCalledWith([
+      "terminal-saved",
+      "terminal-before-flush",
+    ]);
+    window.dispatchEvent(new Event("beforeunload"));
+    await waitFor(() =>
+      expect(window.pier.workspace.saveLayout).toHaveBeenCalledWith(
+        { panels: ["terminal-saved", "terminal-before-flush"] },
+        "record-current"
+      )
+    );
+  });
+
   it("installs and disposes tab input capture independently from panel transfer", async () => {
     const dockview = createDockviewApi([], null);
     const view = render(<WorkspaceHost />);
