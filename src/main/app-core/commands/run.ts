@@ -4,8 +4,10 @@ import type {
 } from "@shared/contracts/commands.ts";
 import type { TaskLaunchPlan, TaskPanelRef } from "@shared/contracts/tasks.ts";
 import { createLogger } from "@shared/logger.ts";
+import { nativeTerminalProcesses } from "../../ipc/terminal/process/registry.ts";
 import { commandFailure, commandSuccess } from "../command-results.ts";
 import type { PierCoreServices } from "../command-router.ts";
+import { resolveCommandWindow } from "../window-routing.ts";
 import { executeTerminalOpenCommand } from "./panel.ts";
 import {
   closeOpenedPanelsAfterFailure,
@@ -52,6 +54,13 @@ export async function executeRunSpawnCommand(
     terminalPanelId: command.terminalPanelId,
     windowId: command.windowId,
   });
+  const origin =
+    mode === "terminal-tab" && command.windowId
+      ? resolveCommandWindow(command.windowId, services).window
+      : undefined;
+  const originCurrent =
+    origin?.electronWindowId &&
+    nativeTerminalProcesses.rendererGuard(origin.electronWindowId);
   const preparation = await services.tasks.prepareSpawn({
     forceRestart: mode === "background" ? true : (command.forceRestart ?? true),
     inputs: command.inputs,
@@ -59,6 +68,13 @@ export async function executeRunSpawnCommand(
     skipMissingDependencies: command.skipMissingDependencies ?? false,
     taskId: command.taskId,
   });
+  if (originCurrent && !originCurrent()) {
+    return commandFailure(
+      requestId,
+      "platform_unavailable",
+      "renderer lost while preparing task"
+    );
+  }
   if (
     preparation.status !== "ready" &&
     preparation.status !== "already-running"
@@ -156,6 +172,7 @@ export async function executeRunSpawnCommand(
   const openTerminalForLaunch = async (
     launch: TaskLaunchPlan,
     runId: string,
+    onTaskCreated: (ref: TaskPanelRef) => void,
     reusePanel?: TaskPanelRef | undefined
   ): Promise<TaskPanelRef> => {
     const task = taskPanelMetadataFor(launch, runId);
@@ -173,6 +190,7 @@ export async function executeRunSpawnCommand(
         clientEnv: options.clientEnv,
         initialInput: launch.command,
         initialInputSubmit: true,
+        onTaskCreated,
         ...(reusePanel ? { reusePanel } : {}),
         source: "task",
         tab: launch.tab,
@@ -204,10 +222,15 @@ export async function executeRunSpawnCommand(
     const reusablePanels = reusablePanelsForCommand(command, preparation);
     started = await services.tasks.startRun({
       launches: preparation.launches,
-      openTerminal: async (launch, runId) => {
+      openTerminal: async (launch, runId, onTaskCreated) => {
         const reusePanel = reusablePanels?.[launch.taskId];
         try {
-          return await openTerminalForLaunch(launch, runId, reusePanel);
+          return await openTerminalForLaunch(
+            launch,
+            runId,
+            onTaskCreated,
+            reusePanel
+          );
         } catch (error) {
           if (
             reusePanel &&
@@ -218,7 +241,7 @@ export async function executeRunSpawnCommand(
               reusePanel.panelId,
               reusePanel.windowId
             );
-            return await openTerminalForLaunch(launch, runId);
+            return await openTerminalForLaunch(launch, runId, onTaskCreated);
           }
           throw error;
         }

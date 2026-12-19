@@ -1,6 +1,12 @@
 import type { RendererPluginContext } from "@plugins/api/renderer.ts";
+import type { FileStatResult } from "@shared/contracts/file.ts";
 import type { FileDocumentLoader } from "./loader.ts";
 import { getDocument } from "./store.ts";
+import type { FilesDocumentSource } from "./types.ts";
+
+interface ReconcilePass {
+  pending?: "all" | Map<string, FilesDocumentSource>;
+}
 
 /**
  * Open-document sync backup when fs.watch drops events.
@@ -16,10 +22,9 @@ export class OpenDocumentReconciler {
   readonly #context: RendererPluginContext;
   readonly #getDocumentIds: () => ReadonlySet<string>;
   readonly #loader: Pick<FileDocumentLoader, "start">;
-  #disposed = false;
+  #state: "active" | "stopped" | "disposed" = "active";
   #intervalId: ReturnType<typeof setInterval> | null = null;
-  #inFlight: Promise<void> | null = null;
-  #pending = false;
+  #inFlight: ReconcilePass | null = null;
   #removeFocus: (() => void) | null = null;
   #removeVisibility: (() => void) | null = null;
 
@@ -34,31 +39,36 @@ export class OpenDocumentReconciler {
   }
 
   start(): void {
-    if (this.#disposed || this.#intervalId !== null) {
+    if (this.#state === "disposed" || this.#intervalId !== null) {
       return;
     }
-    const onFocus = () => {
+    this.#state = "active";
+    const requestAll = () => {
       this.reconcileSoon();
     };
     const onVisibility = () => {
       if (document.visibilityState === "visible") {
-        this.reconcileSoon();
+        requestAll();
       }
     };
-    window.addEventListener("focus", onFocus);
+    window.addEventListener("focus", requestAll);
     document.addEventListener("visibilitychange", onVisibility);
-    this.#removeFocus = () => window.removeEventListener("focus", onFocus);
+    this.#removeFocus = () => window.removeEventListener("focus", requestAll);
     this.#removeVisibility = () =>
       document.removeEventListener("visibilitychange", onVisibility);
-    this.#intervalId = setInterval(() => {
-      if (this.#getDocumentIds().size === 0) {
-        return;
-      }
-      this.reconcileSoon();
-    }, OPEN_DOCUMENT_RECONCILE_INTERVAL_MS);
+    this.#intervalId = setInterval(
+      requestAll,
+      OPEN_DOCUMENT_RECONCILE_INTERVAL_MS
+    );
   }
 
   stop(): void {
+    if (this.#state === "disposed") {
+      return;
+    }
+    this.#state = "stopped";
+    // A suspended stat must not start a load or drain its queue after resume.
+    this.#inFlight = null;
     this.#removeFocus?.();
     this.#removeFocus = null;
     this.#removeVisibility?.();
@@ -70,48 +80,74 @@ export class OpenDocumentReconciler {
   }
 
   dispose(): void {
-    this.#disposed = true;
-    this.#pending = false;
     this.stop();
+    this.#state = "disposed";
   }
 
-  /** Coalesced fire-and-forget; a request during an in-flight pass queues one more. */
-  reconcileSoon(): void {
-    if (this.#disposed) {
+  /** Only focus, visibility, timer and resume request a full pass. */
+  reconcileSoon(documentId?: string): void {
+    if (this.#state !== "active") {
       return;
     }
-    if (this.#inFlight) {
-      this.#pending = true;
+    const pass = this.#inFlight;
+    if (!pass) {
+      this.#startPass(documentId);
       return;
     }
-    this.#inFlight = this.#reconcileAll()
-      .catch(() => undefined)
-      .finally(() => {
-        this.#inFlight = null;
-        if (this.#pending && !this.#disposed) {
-          this.#pending = false;
-          this.reconcileSoon();
-        }
-      });
+    if (documentId === undefined) {
+      pass.pending = "all";
+    } else if (pass.pending !== "all") {
+      const document = getDocument(documentId);
+      if (document?.source.kind === "disk") {
+        pass.pending ??= new Map();
+        pass.pending.set(document.id, document.source);
+      }
+    }
   }
 
-  async #reconcileAll(): Promise<void> {
-    const ids = [...this.#getDocumentIds()];
-    if (ids.length === 0) {
-      return;
-    }
-    await Promise.all(ids.map((documentId) => this.#reconcileOne(documentId)));
+  #startPass(target?: string | ReadonlyMap<string, FilesDocumentSource>): void {
+    const pass: ReconcilePass = {};
+    this.#inFlight = pass;
+    const check =
+      typeof target === "string"
+        ? this.#reconcileOne(pass, target)
+        : this.#reconcileMany(pass, target);
+    check.finally(() => {
+      if (this.#inFlight !== pass) {
+        return;
+      }
+      this.#inFlight = null;
+      if (pass.pending) {
+        this.#startPass(pass.pending === "all" ? undefined : pass.pending);
+      }
+    });
   }
 
-  async #reconcileOne(documentId: string): Promise<void> {
-    if (this.#disposed) {
-      return;
+  async #reconcileMany(
+    pass: ReconcilePass,
+    targets?: ReadonlyMap<string, FilesDocumentSource>
+  ): Promise<void> {
+    const acquired = this.#getDocumentIds();
+    const checks: Promise<void>[] = [];
+    for (const id of targets?.keys() ?? acquired) {
+      // A queued tab may have been released, moved, or closed and reopened.
+      if (
+        targets &&
+        (!acquired.has(id) || getDocument(id)?.source !== targets.get(id))
+      ) {
+        continue;
+      }
+      checks.push(this.#reconcileOne(pass, id));
     }
+    await Promise.all(checks);
+  }
+
+  async #reconcileOne(pass: ReconcilePass, documentId: string): Promise<void> {
     const document = getDocument(documentId);
-    if (document?.source.kind !== "disk" || document.deletedOnDisk) {
+    if (document?.source.kind !== "disk") {
       return;
     }
-    let stat: Awaited<ReturnType<RendererPluginContext["files"]["stat"]>>;
+    let stat: FileStatResult;
     try {
       stat = await this.#context.files.stat({
         path: document.source.path,
@@ -120,15 +156,8 @@ export class OpenDocumentReconciler {
     } catch {
       return;
     }
-    if (this.#disposed) {
-      return;
-    }
     const latest = getDocument(documentId);
-    if (
-      latest?.source.kind !== "disk" ||
-      latest.source.path !== document.source.path ||
-      latest.source.root !== document.source.root
-    ) {
+    if (this.#inFlight !== pass || latest?.source !== document.source) {
       return;
     }
 
@@ -139,15 +168,23 @@ export class OpenDocumentReconciler {
       return;
     }
 
-    // Lightweight fingerprint only. Missing baseMtimeMs/size (not yet loaded /
-    // draft paths) must not drive periodic full reloads — wait until load/save
-    // establishes a fingerprint, or a real mtime/size change is observable.
+    // Existence alone proves a deleted file returned, even with the original
+    // mtime and size. The loader decides whether the buffer is protected.
+    const conflict = latest.conflictDiskVersion;
+    if (latest.deletedOnDisk || (conflict && !latest.dirty)) {
+      this.#loader.start(latest.id, true);
+      return;
+    }
+    // Compare with what we already read, without rebasing the next write.
+    // Unknown metadata must not trigger repeated whole-document reads.
+    const mtimeMs = conflict ? conflict.mtimeMs : latest.baseMtimeMs;
+    const size = conflict ? conflict.size : latest.size;
     const mtimeChanged =
-      latest.baseMtimeMs !== null &&
+      mtimeMs !== null &&
       stat.mtimeMs !== null &&
-      Math.abs(stat.mtimeMs - latest.baseMtimeMs) > 0.5;
+      Math.abs(stat.mtimeMs - mtimeMs) > 0.5;
     const sizeChanged =
-      latest.size !== null && stat.size !== null && stat.size !== latest.size;
+      size !== null && stat.size !== null && stat.size !== size;
 
     if (mtimeChanged || sizeChanged) {
       this.#loader.start(latest.id, true);

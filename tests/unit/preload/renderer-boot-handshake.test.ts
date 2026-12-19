@@ -2,24 +2,36 @@ import { installRendererBootHandshake } from "@preload/renderer-boot-handshake.t
 import { describe, expect, it, vi } from "vitest";
 
 function fixture() {
-  let challengeListener: ((event: unknown, challenge: unknown) => void) | null =
-    null;
+  const listeners = new Map<string, (event: unknown, id: unknown) => void>();
   const ipcRenderer = {
-    on: vi.fn((_channel: string, listener: typeof challengeListener) => {
-      challengeListener = listener;
-      return ipcRenderer;
-    }),
+    on: vi.fn(
+      (channel: string, listener: (event: unknown, id: unknown) => void) => {
+        listeners.set(channel, listener);
+        return ipcRenderer;
+      }
+    ),
     send: vi.fn(),
   };
   const mounted = installRendererBootHandshake(ipcRenderer as never);
   return {
-    challenge: (value: unknown) => challengeListener?.({}, value),
+    challenge: (value: unknown) =>
+      listeners.get("pier://window:renderer-boot-challenge")?.({}, value),
+    probe: (id: unknown) => listeners.get("pier://renderer:ping")?.({}, id),
     ipcRenderer,
     mounted,
   };
 }
 
 describe("renderer boot handshake", () => {
+  it("answers only valid liveness challenges without acknowledging an unmounted app", () => {
+    const { challenge, probe, ipcRenderer } = fixture();
+    challenge("pending-boot");
+    probe("pending-boot");
+    probe({});
+    probe(17);
+    expect(ipcRenderer.send.mock.calls).toEqual([["pier://renderer:pong", 17]]);
+  });
+
   it("acknowledges a challenge that arrives after the shell mounts", () => {
     const { challenge, ipcRenderer, mounted } = fixture();
     mounted();

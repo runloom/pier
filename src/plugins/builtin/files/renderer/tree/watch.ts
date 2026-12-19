@@ -1,6 +1,6 @@
 import type { RendererPluginContext } from "@plugins/api/renderer.ts";
 import type { FilesWatchHub } from "../watch-hub.ts";
-import { getFilesTreeSnapshot } from "./store.ts";
+import { getFilesTreeSnapshot, setFilesTreeWatchCoverage } from "./store.ts";
 import type { FilesTreeList } from "./visibility.ts";
 import { applyFilesTreeWatchEvent } from "./watch-events.ts";
 
@@ -24,19 +24,26 @@ export function ensureFilesTreeWatch(
 
   const t = (messageKey: string, fallback: string) =>
     context.i18n.t(messageKey, undefined, fallback);
-  const unsubscribe = watchHub.subscribe(root, (event) => {
-    const snapshot = getFilesTreeSnapshot(root);
-    if (!(snapshot.rootLoaded || snapshot.rootLoading)) {
-      return;
-    }
-    applyFilesTreeWatchEvent(
-      root,
-      event,
-      list,
-      t("panel.loadError.fallback", "Failed to load files")
-    );
+  const unsubscribe = watchHub.subscribe(
+    root,
+    (event) => {
+      const snapshot = getFilesTreeSnapshot(root);
+      if (!(snapshot.rootLoaded || snapshot.rootLoading)) {
+        return;
+      }
+      applyFilesTreeWatchEvent(
+        root,
+        event,
+        list,
+        t("panel.loadError.fallback", "Failed to load files")
+      );
+    },
+    (coverage) => setFilesTreeWatchCoverage(root, coverage)
+  );
+  activeWatchers.set(key, () => {
+    unsubscribe();
+    setFilesTreeWatchCoverage(root, null);
   });
-  activeWatchers.set(key, unsubscribe);
 }
 
 export function clearFilesTreeWatchers(): void {

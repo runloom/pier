@@ -16,7 +16,7 @@ import type { WebContents } from "electron";
  * 在忙循环中 1ms 内生效。
  *
  * 约束：
- * - 只在已经确认「仍无响应、即将 force-crash」时暂停，避免把本来能恢复的
+ * - 只在连续探测超时且原生采样后仍无响应时暂停，避免把本来能恢复的
  *   renderer 按在暂停态；抓完统一 resume，超时则 disable 清掉
  *   pause-on-next-statement 残留。
  * - 常驻 attach + enable：卡死后再 enable 的协议消息排不进主线程。
@@ -80,6 +80,7 @@ interface RawPausedFrame {
   location?: {
     columnNumber?: unknown;
     lineNumber?: unknown;
+    scriptId?: unknown;
   };
   url?: unknown;
 }
@@ -114,6 +115,32 @@ export function attachRendererHangDebugger(
     });
     return null;
   }
+
+  // V8 frequently leaves CallFrame.url empty. Resolve its scriptId from the
+  // same debugger session and retain only sanitized tails, never script text.
+  const scripts = new Map<string, string>();
+  const onScript = (
+    _event: unknown,
+    method: string,
+    params: { scriptId?: unknown; url?: unknown },
+    sessionId?: string
+  ) => {
+    if (sessionId) return;
+    if (method === "Debugger.globalObjectCleared") scripts.clear();
+    if (
+      method !== "Debugger.scriptParsed" ||
+      typeof params.scriptId !== "string" ||
+      typeof params.url !== "string" ||
+      !params.url
+    )
+      return;
+    if (scripts.size >= 2048) {
+      const oldest = scripts.keys().next().value;
+      if (oldest !== undefined) scripts.delete(oldest);
+    }
+    scripts.set(params.scriptId, describeFrameUrl(params.url));
+  };
+  session.on("message", onScript);
 
   const now = options.now ?? Date.now;
   let disposed = false;
@@ -228,7 +255,9 @@ export function attachRendererHangDebugger(
           return { frames: [], ok: false, reason: "timeout" };
         }
         return {
-          frames: capHangStackFrames(frames.map(toStackFrame)),
+          frames: frames
+            .slice(0, MAX_STACK_FRAMES)
+            .map((frame) => toStackFrame(frame, scripts)),
           ok: true,
         };
       } finally {
@@ -244,6 +273,7 @@ export function attachRendererHangDebugger(
       }
       disposed = true;
       clearInterval(memoryTimer);
+      session.removeListener("message", onScript);
       try {
         webContents.removeListener("did-finish-load", onDidFinishLoad);
       } catch {
@@ -354,7 +384,10 @@ function waitForPaused(session: DebuggerSession): {
   };
 }
 
-function toStackFrame(frame: RawPausedFrame): RendererHangStackFrame {
+function toStackFrame(
+  frame: RawPausedFrame,
+  scripts: ReadonlyMap<string, string>
+): RendererHangStackFrame {
   const name =
     typeof frame.functionName === "string" && frame.functionName.length > 0
       ? frame.functionName
@@ -364,7 +397,9 @@ function toStackFrame(frame: RawPausedFrame): RendererHangStackFrame {
     column: toPositiveInt(frame.location?.columnNumber) + 1,
     functionName: name.slice(0, MAX_FRAME_NAME_CHARS),
     line: toPositiveInt(frame.location?.lineNumber) + 1,
-    url: describeFrameUrl(rawUrl),
+    url: rawUrl
+      ? describeFrameUrl(rawUrl)
+      : (scripts.get(String(frame.location?.scriptId)) ?? ""),
   };
 }
 
@@ -381,8 +416,13 @@ function describeFrameUrl(raw: string): string {
     const tail = segments.slice(-2).join("/");
     return (tail || parsed.hostname || raw).slice(0, MAX_FRAME_URL_CHARS);
   } catch {
-    const segments = raw.split(/[\\/]/u).filter(Boolean);
-    return segments.slice(-2).join("/").slice(0, MAX_FRAME_URL_CHARS);
+    const path = raw.split(/[?#]/u, 1)[0] ?? "";
+    return path
+      .split(/[\\/]/u)
+      .filter(Boolean)
+      .slice(-2)
+      .join("/")
+      .slice(0, MAX_FRAME_URL_CHARS);
   }
 }
 
@@ -428,11 +468,4 @@ function toPositiveInt(value: unknown): number {
   return typeof value === "number" && Number.isInteger(value) && value >= 0
     ? value
     : 0;
-}
-
-/** 帧数上限；保留最内层（真正卡住的函数）。 */
-export function capHangStackFrames(
-  frames: readonly RendererHangStackFrame[]
-): RendererHangStackFrame[] {
-  return frames.slice(0, MAX_STACK_FRAMES);
 }

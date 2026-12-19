@@ -13,7 +13,8 @@ import {
   parseTreeMetadata,
   pluginAction,
 } from "./action-utils.ts";
-import { removeFilesTreeEntry } from "./store.ts";
+import { removeFilesTreeEntries } from "./store.ts";
+import { hasAncestorInSet } from "./store-ops.ts";
 
 function diskDocumentsUnderPath(
   documents: readonly FilesDocument[],
@@ -29,14 +30,8 @@ function diskDocumentsUnderPath(
 }
 
 function collapseDeletionPaths(paths: readonly string[]): string[] {
-  const unique = [...new Set(paths)];
-  return unique.filter(
-    (path) =>
-      !unique.some(
-        (candidate) =>
-          candidate !== path && isSamePathOrDescendant(path, candidate)
-      )
-  );
+  const unique = new Set(paths);
+  return [...unique].filter((path) => !hasAncestorInSet(path, unique));
 }
 
 async function protectOpenDocumentsBeforeTrash(input: {
@@ -190,10 +185,11 @@ export function createDeleteAction(
           return;
         }
         const failures: Array<{ error: unknown; path: string }> = [];
+        const trashed = new Set<string>();
         for (const path of paths) {
           try {
             await context.files.trash({ path, root: target.root });
-            removeFilesTreeEntry(target.root, path);
+            trashed.add(path);
             const affected = diskDocumentsUnderPath(
               pathGuard.currentDocuments(),
               target.root,
@@ -206,6 +202,9 @@ export function createDeleteAction(
           } catch (error) {
             failures.push({ error, path });
           }
+        }
+        if (trashed.size > 0) {
+          removeFilesTreeEntries(target.root, trashed);
         }
         if (failures.length > 0) {
           await context.dialogs.alert({

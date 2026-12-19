@@ -238,6 +238,34 @@ export class TerminalFocusCoordinator {
     return this.reconcile(record, reason);
   }
 
+  /** Hide old surfaces and remove overlay holes without retiring live PTYs.
+   * The new document reclaims each surface via requestTerminalPresentation. */
+  resetRenderer(win: AppWindow): void {
+    if (win.isDestroyed()) return;
+    const record = this.records.get(win.id);
+    if (!record) return;
+    record.desired = {
+      activePanelId: null,
+      activeTerminalPanelId: null,
+      basePanel: { kind: "web" },
+      focusDisabledPanelIds: [],
+      hasMaximizedGroup: false,
+      reason: "restore",
+      rendererSequence: 0,
+      terminals: Array.from(record.readyPanelIds, (panelId) => ({
+        frame: null,
+        panelId,
+        visible: false,
+      })),
+      webOverlayRects: [],
+      webRequestCount: 0,
+    };
+    this.reconcile(record, "restore");
+    // Native apply sequence stays monotonic. Forget only the page's sequence,
+    // presentation readiness and input ownership, not the resource ledger.
+    this.records.delete(win.id);
+  }
+
   clearWindow(windowId: number): void {
     this.records.delete(windowId);
     // 整窗关闭不走 per-panel surfaceWillClose；必须同步清资源登记，避免 ghost session

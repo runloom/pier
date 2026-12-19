@@ -1,4 +1,7 @@
+import type { PierDirectoryLoadState } from "@pier/ui/file/tree.tsx";
+import type { FileWatchCoverage } from "@shared/contracts/file/watch.ts";
 import type { FileEntry } from "@shared/contracts/file.ts";
+import { startFilesPhase } from "../hang-breadcrumb.ts";
 import {
   loadCompactDirectoryBranch,
   mergeLoadedDirectoryBranch,
@@ -7,7 +10,8 @@ import {
   type FilesTreeDirectoryLoadDetails,
   type FilesTreeDirectoryLoadResult,
   type FilesTreeSnapshot,
-  invalidateDirectoryLoadsIntersectingPath,
+  type FilesTreeWatch,
+  invalidateDirectoryLoadsIntersectingPaths,
   invalidateSupersededDirectoryLoads,
   pendingRetainPathSet,
 } from "./load-support.ts";
@@ -15,12 +19,12 @@ import { beginFilesTreeRootLoad } from "./root-loader.ts";
 import {
   addEntry,
   directoriesWithDescendantEntries,
+  hasDescendantEntry,
   markParentEmptyAfterChildRemove,
   markParentLoadedAfterChildAdd,
   moveDirectoryStatesSubtree,
   moveEntrySubtree,
-  removeDirectoryStatesSubtree,
-  removeEntrySubtree,
+  removeEntrySubtrees,
   setDirectoryState,
 } from "./store-ops.ts";
 import type { FilesTreeList } from "./visibility.ts";
@@ -40,6 +44,7 @@ interface FilesTreeSession {
   rootLoadPromise: Promise<void> | null;
   snapshot: FilesTreeSnapshot;
   visibilityPredicate: ((path: string) => boolean) | null;
+  watch: FilesTreeWatch | null;
 }
 
 const EMPTY_SNAPSHOT: FilesTreeSnapshot = {
@@ -62,6 +67,7 @@ function createSession(): FilesTreeSession {
     rootLoadGeneration: 0,
     snapshot: EMPTY_SNAPSHOT,
     visibilityPredicate: null,
+    watch: null,
   };
 }
 
@@ -84,24 +90,26 @@ function emit(session: FilesTreeSession): void {
 
 function emitSnapshotIfChanged(
   session: FilesTreeSession,
-  snapshot: FilesTreeSnapshot
+  next: Pick<FilesTreeSnapshot, "directoryStatesByPath" | "entriesByPath">
 ): void {
-  if (snapshot === session.snapshot) {
+  if (
+    next.entriesByPath === session.snapshot.entriesByPath &&
+    next.directoryStatesByPath === session.snapshot.directoryStatesByPath
+  ) {
     return;
   }
-
-  session.snapshot = snapshot;
+  session.snapshot = { ...session.snapshot, ...next };
   emit(session);
 }
 
 function invalidateLoadsForPathMutation(
   session: FilesTreeSession,
-  path: string
+  paths: ReadonlySet<string>
 ): void {
-  invalidateDirectoryLoadsIntersectingPath(
-    session.directoryLoadPromises.keys(),
+  invalidateDirectoryLoadsIntersectingPaths(
+    session.directoryLoadPromises,
     session.directoryLoadGenerations,
-    path
+    paths
   );
   if (session.rootLoadPromise) {
     session.rootLoadGeneration += 1;
@@ -113,6 +121,21 @@ export function getFilesTreeSnapshot(root: string | null): FilesTreeSnapshot {
     return EMPTY_SNAPSHOT;
   }
   return sessionForRoot(root).snapshot;
+}
+
+export function setFilesTreeWatchCoverage(
+  root: string,
+  coverage: FileWatchCoverage | null
+): void {
+  sessionForRoot(root).watch = coverage && {
+    excludes: new Set(coverage.excludes),
+    listed: new WeakSet(),
+    rootListed: false,
+  };
+}
+
+export function getFilesTreeWatch(root: string): FilesTreeWatch | null {
+  return sessionForRoot(root).watch;
 }
 
 export function subscribeFilesTreeSession(
@@ -218,28 +241,22 @@ async function loadFilesTreeDirectoryBranch(
   list: FilesTreeList
 ): Promise<FilesTreeDirectoryLoadDetails> {
   const loadGeneration = session.directoryLoadGenerations.get(path) ?? 0;
+  const watch = session.watch;
   const priorState = session.snapshot.directoryStatesByPath.get(path);
-  // 只看一次前缀命中，不做全表 some：展开深目录时全表扫描是平方级开销。
-  const hasDescendantEntry = directoriesWithDescendantEntries(
-    session.snapshot.entriesByPath,
-    [path]
-  ).has(path);
-  // Allow refetch of stale "loaded"/"empty" stubs that never received children
-  // (legacy ensureAncestorDirectoryEntries marked ancestors loaded without list).
-  const staleEmptyStub =
-    (priorState === "loaded" || priorState === "empty") && !hasDescendantEntry;
-  const loadingStates = setDirectoryState(
-    session.snapshot.directoryStatesByPath,
-    path,
-    "loading"
-  );
+  // 只有已列过的目录需要检查旧版空占位。首次展开不扫描整棵树，热刷新
+  // 有子项时也不为不会发布的 loading 快照复制目录状态表。
   if (
-    (staleEmptyStub || (priorState !== "loaded" && priorState !== "empty")) &&
-    loadingStates !== session.snapshot.directoryStatesByPath
+    priorState !== "loading" &&
+    ((priorState !== "loaded" && priorState !== "empty") ||
+      !hasDescendantEntry(session.snapshot.entriesByPath, path))
   ) {
     session.snapshot = {
       ...session.snapshot,
-      directoryStatesByPath: loadingStates,
+      directoryStatesByPath: setDirectoryState(
+        session.snapshot.directoryStatesByPath,
+        path,
+        "loading"
+      ),
     };
     emit(session);
   }
@@ -253,60 +270,63 @@ async function loadFilesTreeDirectoryBranch(
     path,
     root,
   });
-  const discoveredDirectoryPaths = branch.listings.flatMap((listing) =>
-    listing.entries
-      .filter((entry) => entry.kind === "directory")
-      .map((entry) => entry.path)
-  );
-  const result: FilesTreeDirectoryLoadResult =
-    branch.failedPath === undefined
-      ? { ok: true }
-      : { error: branch.error, ok: false };
-  if ((session.directoryLoadGenerations.get(path) ?? 0) !== loadGeneration) {
-    if (session.snapshot.directoryStatesByPath.get(path) === "loading") {
-      const hasDescendant = directoriesWithDescendantEntries(
-        session.snapshot.entriesByPath,
-        [path]
-      ).has(path);
-      session.snapshot = {
-        ...session.snapshot,
-        directoryStatesByPath: setDirectoryState(
-          session.snapshot.directoryStatesByPath,
-          path,
-          hasDescendant ? "loaded" : "unloaded"
-        ),
-      };
-      emit(session);
-    }
-    return { discoveredDirectoryPaths, result };
-  }
-  const { directoryStatesByPath, entriesByPath } = mergeLoadedDirectoryBranch({
-    branch,
-    directoryStatesByPath: session.snapshot.directoryStatesByPath,
-    entriesByPath: session.snapshot.entriesByPath,
-    retainPaths: pendingRetainPathSet(root),
-  });
-  invalidateSupersededDirectoryLoads(
-    session.directoryLoadPromises.keys(),
-    session.directoryLoadGenerations,
-    entriesByPath,
-    path
-  );
-  emitSnapshotIfChanged(
-    session,
-    directoryStatesByPath === session.snapshot.directoryStatesByPath &&
-      entriesByPath === session.snapshot.entriesByPath
-      ? session.snapshot
-      : {
-          ...session.snapshot,
-          directoryStatesByPath,
-          entriesByPath,
+  const end = startFilesPhase("tree-refresh");
+  try {
+    const discoveredDirectoryPaths: string[] = [];
+    for (const listing of branch.listings) {
+      for (const entry of listing.entries) {
+        if (entry.kind === "directory") {
+          discoveredDirectoryPaths.push(entry.path);
         }
-  );
-  return {
-    discoveredDirectoryPaths,
-    result,
-  };
+      }
+    }
+    const result: FilesTreeDirectoryLoadResult =
+      branch.failedPath === undefined
+        ? { ok: true }
+        : { error: branch.error, ok: false };
+    if ((session.directoryLoadGenerations.get(path) ?? 0) !== loadGeneration) {
+      if (session.snapshot.directoryStatesByPath.get(path) === "loading") {
+        const hasDescendant = hasDescendantEntry(
+          session.snapshot.entriesByPath,
+          path
+        );
+        session.snapshot = {
+          ...session.snapshot,
+          directoryStatesByPath: setDirectoryState(
+            session.snapshot.directoryStatesByPath,
+            path,
+            hasDescendant ? "loaded" : "unloaded"
+          ),
+        };
+        emit(session);
+      }
+      return { applied: false, discoveredDirectoryPaths, result };
+    }
+    const next = mergeLoadedDirectoryBranch({
+      branch,
+      directoryStatesByPath: session.snapshot.directoryStatesByPath,
+      entriesByPath: session.snapshot.entriesByPath,
+      retainPaths: pendingRetainPathSet(root),
+    });
+    invalidateSupersededDirectoryLoads(
+      session.directoryLoadPromises.keys(),
+      session.directoryLoadGenerations,
+      next.entriesByPath,
+      path
+    );
+    if (watch && watch === session.watch) {
+      for (const listing of branch.listings) {
+        const directory = next.entriesByPath.get(listing.path);
+        if (directory?.kind === "directory") {
+          watch.listed.add(directory);
+        }
+      }
+    }
+    emitSnapshotIfChanged(session, next);
+    return { applied: true, discoveredDirectoryPaths, result };
+  } finally {
+    end();
+  }
 }
 
 export function addFilesTreeEntry(root: string, entry: FileEntry): void {
@@ -326,17 +346,7 @@ export function addFilesTreeEntry(root: string, entry: FileEntry): void {
       "empty"
     );
   }
-  emitSnapshotIfChanged(
-    session,
-    entriesByPath === session.snapshot.entriesByPath &&
-      directoryStatesByPath === session.snapshot.directoryStatesByPath
-      ? session.snapshot
-      : {
-          ...session.snapshot,
-          directoryStatesByPath,
-          entriesByPath,
-        }
-  );
+  emitSnapshotIfChanged(session, { directoryStatesByPath, entriesByPath });
 }
 
 export function ensureAncestorDirectoryEntries(
@@ -348,88 +358,73 @@ export function ensureAncestorDirectoryEntries(
     return;
   }
   const session = sessionForRoot(root);
-  let entriesByPath = session.snapshot.entriesByPath;
-  let directoryStatesByPath = session.snapshot.directoryStatesByPath;
-  let changed = false;
-  // 先一次性算出哪些祖先已有后代，避免循环里每个祖先各扫一遍全表。
+  const { entriesByPath, directoryStatesByPath } = session.snapshot;
+  let nextEntries: Map<string, FileEntry> | undefined;
+  let nextStates: Map<string, PierDirectoryLoadState> | undefined;
   const ancestors = segments
     .slice(1)
     .map((_, offset) => segments.slice(0, offset + 1).join("/"));
-  const ancestorsWithChildren = directoriesWithDescendantEntries(
+  // 搜索会对每个命中调用本方法。仅在已列过的目录缺少已知孩子时检查空占位。
+  const possibleStubs = new Set<string>();
+  for (const [index, path] of ancestors.entries()) {
+    if (
+      directoryStatesByPath.get(path) === "loaded" &&
+      !entriesByPath.has(ancestors[index + 1] ?? relativePath)
+    ) {
+      possibleStubs.add(path);
+    }
+  }
+  const populated = directoriesWithDescendantEntries(
     entriesByPath,
-    ancestors
+    possibleStubs
   );
   for (const ancestorPath of ancestors) {
     if (session.visibilityPredicate?.(ancestorPath) === false) {
       continue;
     }
     if (!entriesByPath.has(ancestorPath)) {
-      entriesByPath = addEntry(entriesByPath, {
+      nextEntries ??= new Map(entriesByPath);
+      nextEntries.set(ancestorPath, {
         kind: "directory",
         path: ancestorPath,
         root,
       });
-      changed = true;
     }
     // Never mark ancestors as "loaded" here — that blocks PierFileTree lazy
     // expand (`onLoadDirectory` only runs for unloaded/error). Callers that
     // need real children must `loadFilesTreeDirectory` (see path-query
     // materialize). Stubs stay unloaded so expand still fetches contents.
     const state = directoryStatesByPath.get(ancestorPath);
-    if (state == null) {
-      directoryStatesByPath = setDirectoryState(
-        directoryStatesByPath,
-        ancestorPath,
-        "unloaded"
-      );
-      changed = true;
-    } else if (state === "loaded" && !ancestorsWithChildren.has(ancestorPath)) {
-      // Repair stale optimistic "loaded" stubs that have no listed children.
-      directoryStatesByPath = setDirectoryState(
-        directoryStatesByPath,
-        ancestorPath,
-        "unloaded"
-      );
-      changed = true;
+    if (
+      state == null ||
+      (possibleStubs.has(ancestorPath) && !populated.has(ancestorPath))
+    ) {
+      nextStates ??= new Map(directoryStatesByPath);
+      nextStates.set(ancestorPath, "unloaded");
     }
   }
-  if (!changed) {
-    return;
-  }
   emitSnapshotIfChanged(session, {
-    ...session.snapshot,
-    directoryStatesByPath,
-    entriesByPath,
+    directoryStatesByPath: nextStates ?? directoryStatesByPath,
+    entriesByPath: nextEntries ?? entriesByPath,
   });
 }
 
 export function removeFilesTreeEntry(root: string, path: string): void {
+  removeFilesTreeEntries(root, new Set([path]));
+}
+
+export function removeFilesTreeEntries(
+  root: string,
+  paths: ReadonlySet<string>
+): void {
   const session = sessionForRoot(root);
-  invalidateLoadsForPathMutation(session, path);
-  const entriesByPath = removeEntrySubtree(
+  invalidateLoadsForPathMutation(session, paths);
+  const next = removeEntrySubtrees(
     session.snapshot.entriesByPath,
-    path
-  );
-  const directoryStatesWithoutRemovedPath = removeDirectoryStatesSubtree(
     session.snapshot.directoryStatesByPath,
-    path
+    paths
   );
-  const directoryStatesByPath = markParentEmptyAfterChildRemove(
-    directoryStatesWithoutRemovedPath,
-    entriesByPath,
-    path
-  );
-  emitSnapshotIfChanged(
-    session,
-    entriesByPath === session.snapshot.entriesByPath &&
-      directoryStatesByPath === session.snapshot.directoryStatesByPath
-      ? session.snapshot
-      : {
-          ...session.snapshot,
-          directoryStatesByPath,
-          entriesByPath,
-        }
-  );
+  emitSnapshotIfChanged(session, next);
 }
 
 export function moveFilesTreeEntry(
@@ -438,12 +433,12 @@ export function moveFilesTreeEntry(
   newPath: string
 ): void {
   const session = sessionForRoot(root);
-  invalidateLoadsForPathMutation(session, oldPath);
-  invalidateLoadsForPathMutation(session, newPath);
   if (session.visibilityPredicate?.(newPath) === false) {
+    invalidateLoadsForPathMutation(session, new Set([newPath]));
     removeFilesTreeEntry(root, oldPath);
     return;
   }
+  invalidateLoadsForPathMutation(session, new Set([oldPath, newPath]));
   const entriesByPath = moveEntrySubtree(
     session.snapshot.entriesByPath,
     oldPath,
@@ -480,17 +475,7 @@ export function moveFilesTreeEntry(
       );
     }
   }
-  emitSnapshotIfChanged(
-    session,
-    entriesByPath === session.snapshot.entriesByPath &&
-      directoryStatesByPath === session.snapshot.directoryStatesByPath
-      ? session.snapshot
-      : {
-          ...session.snapshot,
-          directoryStatesByPath,
-          entriesByPath,
-        }
-  );
+  emitSnapshotIfChanged(session, { directoryStatesByPath, entriesByPath });
 }
 
 export function clearFilesTreeStore(): void {

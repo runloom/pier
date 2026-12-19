@@ -1,113 +1,134 @@
+// @vitest-environment node
+import { EventEmitter } from "node:events";
+import { installRendererFailureRecovery } from "@main/windows/renderer-failure-recovery.ts";
+import type { RendererHangSampleResult } from "@main/windows/renderer-hang-capture.ts";
+import { PIER } from "@shared/ipc-channels.ts";
 import {
   type LogRecord,
   resetDefaultLogSinkForTests,
   setDefaultLogSink,
 } from "@shared/logger.ts";
+import { dialog, powerMonitor } from "electron";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const webListeners = new Map<string, (...args: unknown[]) => void>();
-
-const webContents = {
-  forcefullyCrashRenderer: vi.fn(),
-  getOSProcessId: vi.fn(() => 4242),
-  getProcessId: vi.fn(() => 7),
-  getURL: vi.fn(() => "http://localhost:5173/app?token=secret#x"),
-  isDestroyed: vi.fn(() => false),
-  loadURL: vi.fn(async () => undefined),
-  on: vi.fn((event: string, listener: (...args: unknown[]) => void) => {
-    webListeners.set(event, listener);
-    return webContents;
-  }),
-  once: vi.fn((event: string, listener: (...args: unknown[]) => void) => {
-    webListeners.set(event, listener);
-    return webContents;
-  }),
-  removeListener: vi.fn(
-    (event: string, listener: (...args: unknown[]) => void) => {
-      if (webListeners.get(event) === listener) {
-        webListeners.delete(event);
-      }
-      return webContents;
-    }
-  ),
-};
-
-const window = {
-  destroy: vi.fn(),
-  focus: vi.fn(),
-  host: {
-    setOpacity: vi.fn(),
-    show: vi.fn(),
-  },
-  id: 99,
-  isDestroyed: vi.fn(() => false),
-  isMinimized: vi.fn(() => false),
-  webContents,
-};
-
-vi.mock("electron", () => ({
-  app: {
-    getAppMetrics: vi.fn(() => [{ type: "Browser" }, { type: "Tab" }]),
-    getLocale: vi.fn(() => "zh-CN"),
-    getPath: vi.fn((name: string) =>
-      name === "userData" ? "/tmp/pier-user-data" : `/tmp/${name}`
-    ),
-  },
-  dialog: {
-    showMessageBox: vi.fn(async () => ({ response: 0 })),
-  },
+vi.mock("electron", async () => {
+  // Vitest hoists this mock before the fixture's static imports initialize.
+  const { EventEmitter } = await import("node:events");
+  return {
+    app: {
+      getAppMetrics: () => [{ type: "Tab", pid: 4242 }],
+      getLocale: () => "zh-CN",
+      getPath: () => "/tmp/pier-user-data",
+    },
+    dialog: { showMessageBox: vi.fn() },
+    powerMonitor: new EventEmitter(),
+  };
+});
+vi.mock("@main/state/preferences.ts", () => ({
+  readPreferences: async () => ({ language: "en" }),
 }));
 
-describe("installRendererFailureRecovery logging", () => {
-  const records: LogRecord[] = [];
+const records: LogRecord[] = [];
+const wait = { response: 0, checkboxChecked: false };
+const reload = { response: 1, checkboxChecked: false };
+const show = vi.mocked(dialog.showMessageBox);
+const onCleanup: (() => void)[] = [];
 
-  beforeEach(() => {
-    webListeners.clear();
-    records.length = 0;
-    vi.clearAllMocks();
-    webContents.forcefullyCrashRenderer.mockReset();
-    webContents.forcefullyCrashRenderer.mockImplementation(() => undefined);
-    webContents.loadURL.mockClear();
-    webContents.getURL.mockImplementation(
-      () => "http://localhost:5173/app?token=secret#x"
-    );
-    setDefaultLogSink((record) => {
-      records.push(record);
-    });
+function setup() {
+  const host = Object.assign(new EventEmitter(), {
+    isVisible: vi.fn(() => true),
+    setOpacity: vi.fn(),
+    show: vi.fn(),
   });
-
-  afterEach(() => {
-    resetDefaultLogSinkForTests();
+  const wc = Object.assign(new EventEmitter(), {
+    forcefullyCrashRenderer: vi.fn(),
+    getOSProcessId: vi.fn(() => 4242),
+    getProcessId: () => 7,
+    getURL: vi.fn(() => "http://localhost:5173/app?token=secret#x"),
+    ipc: new EventEmitter(),
+    isDestroyed: vi.fn(() => false),
+    loadURL: vi.fn(async (_url: string) => undefined),
+    mainFrame: {},
+    send: vi.fn<(_channel: string, _id: number) => void>(),
   });
-
-  it("logs structured render-process-gone with incident and recovery detail", async () => {
-    const { installRendererFailureRecovery } = await import(
-      "@main/windows/renderer-failure-recovery.ts"
-    );
-    installRendererFailureRecovery({
-      beforeLoadFailure: vi.fn(),
-      beforeRendererGone: vi.fn(),
-      captureHangSample: vi.fn(async () => ({
+  const window = {
+    close: vi.fn(),
+    destroy: vi.fn(),
+    focus: vi.fn(),
+    host,
+    id: 99,
+    isDestroyed: vi.fn(() => false),
+    isFocused: vi.fn(() => true),
+    isMinimized: vi.fn(() => false),
+    webContents: wc,
+  };
+  const deps = {
+    beforeLoadFailure: vi.fn(),
+    beforeRendererGone: vi.fn(),
+    captureHangSample: vi.fn(
+      async (): Promise<RendererHangSampleResult> => ({
         file: null,
         ok: false,
-        reason: "platform" as const,
-      })),
-      isContentVisible: () => true,
-      isQuitting: () => false,
-      reloadAppEntry: vi.fn(),
-      window: window as never,
-    });
+        reason: "platform",
+      })
+    ),
+    captureHangStack: vi.fn(async () => ({
+      frames: [
+        {
+          column: 12,
+          functionName: "walkBlockTree",
+          line: 88,
+          url: "assets/markdown.js",
+        },
+      ],
+      ok: true,
+    })),
+    isContentVisible: vi.fn(() => true),
+    isQuitting: vi.fn(() => false),
+    rearmBoot: vi.fn(),
+    reloadAppEntry: vi.fn(),
+    window: window as never,
+  };
+  installRendererFailureRecovery(deps);
+  wc.emit("did-navigate", {}, wc.getURL());
+  onCleanup.push(() => wc.emit("destroyed"));
+  return {
+    ...deps,
+    window,
+    wc,
+    host,
+    pong: (id = wc.send.mock.calls.at(-1)?.[1], senderFrame = wc.mainFrame) =>
+      wc.ipc.emit(PIER.RENDERER_PONG, { senderFrame }, id),
+    gone: (reason = "crashed") =>
+      wc.emit("render-process-gone", {}, { exitCode: 5, reason }),
+  };
+}
 
-    webListeners.get("render-process-gone")?.(undefined, {
-      exitCode: 5,
-      reason: "crashed",
-    });
+function record(msg: string) {
+  return records.find((r) => r.scope === "renderer.failure" && r.msg === msg);
+}
 
-    const gone = records.find(
-      (r) => r.scope === "renderer.failure" && r.msg === "render-process-gone"
-    );
-    expect(gone?.level).toBe("error");
-    expect(gone?.ctx).toMatchObject({
+beforeEach(() => {
+  vi.useFakeTimers();
+  records.length = 0;
+  show.mockReset().mockResolvedValue(wait);
+  setDefaultLogSink((entry) => records.push(entry));
+});
+
+afterEach(() => {
+  for (const dispose of onCleanup.splice(0)) dispose();
+  resetDefaultLogSinkForTests();
+  vi.useRealTimers();
+});
+
+describe("renderer recovery", () => {
+  it("links a real crash to a single recovery page and stops probing the data URL", async () => {
+    const { wc, gone } = setup();
+    gone();
+    await vi.advanceTimersByTimeAsync(0);
+    const crash = record("render-process-gone");
+    expect(crash?.level).toBe("error");
+    expect(crash?.ctx).toMatchObject({
       exitCode: 5,
       forceCrashed: false,
       mainPid: expect.any(Number),
@@ -116,410 +137,275 @@ describe("installRendererFailureRecovery logging", () => {
       url: "http://localhost:5173/app",
       windowId: 99,
     });
-    expect(String(gone?.ctx?.incidentId ?? "")).toMatch(/^[0-9a-f]{12}$/i);
-
-    await vi.waitFor(() => expect(webContents.loadURL).toHaveBeenCalled());
-    const loadCalls = webContents.loadURL.mock.calls as unknown as string[][];
-    const recoveryUrl = String(loadCalls[0]?.[0] ?? "");
-    const html = decodeURIComponent(
-      recoveryUrl.replace("data:text/html;charset=utf-8,", "")
-    );
-    expect(html).toContain("crashed (exit 5)");
-    expect(html).toMatch(/incident: [0-9a-f]{12}/i);
-    expect(html).toContain("logs:");
-
-    await vi.waitFor(() =>
-      expect(
-        records.some(
-          (r) =>
-            r.scope === "renderer.failure" && r.msg === "recovery-page-loaded"
-        )
-      ).toBe(true)
-    );
-    const pageLoaded = records.find(
-      (r) => r.scope === "renderer.failure" && r.msg === "recovery-page-loaded"
-    );
-    expect(pageLoaded?.ctx?.incidentId).toBe(gone?.ctx?.incidentId);
+    const id = String(crash?.ctx?.incidentId);
+    expect(id).toMatch(/^[0-9a-f]{12}$/u);
+    const url = wc.loadURL.mock.calls[0]?.[0] ?? "";
+    expect(decodeURIComponent(url)).toContain("crashed (exit 5)");
+    expect(decodeURIComponent(url)).toContain(`incident: ${id}`);
+    expect(decodeURIComponent(url)).toContain("logs:");
+    expect(record("recovery-page-loaded")?.ctx?.incidentId).toBe(id);
+    wc.getURL.mockReturnValue(url);
+    wc.emit("did-navigate", {}, wc.getURL());
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(wc.send).not.toHaveBeenCalled();
   });
 
-  /** 可手动放行的采样桩，用来精确控制 6s 采样窗口的时序。 */
-  function deferredSample(): {
-    captureHangSample: (
-      input: unknown
-    ) => Promise<{ file: null; ok: false; reason: "platform" }>;
-    release: () => void;
-  } {
-    let release: (() => void) | null = null;
-    const captureHangSample = (
-      _input: unknown
-    ): Promise<{ file: null; ok: false; reason: "platform" }> =>
-      new Promise((resolve) => {
-        release = () => resolve({ file: null, ok: false, reason: "platform" });
-      });
-    return {
-      captureHangSample,
-      release: () => release?.(),
-    };
-  }
-
-  it("keeps force-crashing when the renderer recovers and hangs again inside the sample window", async () => {
-    const { installRendererFailureRecovery } = await import(
-      "@main/windows/renderer-failure-recovery.ts"
-    );
-    const sample = deferredSample();
-    installRendererFailureRecovery({
-      beforeLoadFailure: vi.fn(),
-      beforeRendererGone: vi.fn(),
-      captureHangSample: sample.captureHangSample,
-      isContentVisible: () => false,
-      isQuitting: () => false,
-      reloadAppEntry: vi.fn(),
-      window: window as never,
-    });
-
-    webListeners.get("unresponsive")?.();
-    // 采样窗口内：先答上，再卡死。一次性 recovered 闩会在这里误判成已恢复。
-    webListeners.get("responsive")?.();
-    webListeners.get("unresponsive")?.();
-    sample.release();
-
-    await vi.waitFor(() =>
-      expect(webContents.forcefullyCrashRenderer).toHaveBeenCalled()
-    );
-    expect(
-      records.some(
-        (r) =>
-          r.scope === "renderer.failure" &&
-          r.msg === "renderer-recovered-before-force-crash"
-      )
-    ).toBe(false);
+  it("does not report a clean exit as a crash", () => {
+    const { gone, beforeRendererGone, wc } = setup();
+    gone("clean-exit");
+    expect(beforeRendererGone).toHaveBeenCalledOnce();
+    expect(record("render-process-clean-exit")?.level).toBe("info");
+    expect(wc.loadURL).not.toHaveBeenCalled();
   });
 
-  it("leaves a renderer alone when it is responsive after the sample", async () => {
-    const { installRendererFailureRecovery } = await import(
-      "@main/windows/renderer-failure-recovery.ts"
-    );
-    const sample = deferredSample();
-    installRendererFailureRecovery({
-      beforeLoadFailure: vi.fn(),
-      beforeRendererGone: vi.fn(),
-      captureHangSample: sample.captureHangSample,
-      isContentVisible: () => false,
-      isQuitting: () => false,
-      reloadAppEntry: vi.fn(),
-      window: window as never,
-    });
-
-    webListeners.get("unresponsive")?.();
-    webListeners.get("responsive")?.();
-    sample.release();
-
-    await vi.waitFor(() =>
-      expect(
-        records.some(
-          (r) =>
-            r.scope === "renderer.failure" &&
-            r.msg === "renderer-recovered-before-force-crash"
-        )
-      ).toBe(true)
-    );
-    expect(webContents.forcefullyCrashRenderer).not.toHaveBeenCalled();
+  it("recovers from a short stall on the second probe without sampling", async () => {
+    const { wc, pong, captureHangSample } = setup();
+    await vi.advanceTimersByTimeAsync(9100);
+    expect(wc.send).toHaveBeenCalledTimes(2);
+    pong();
+    await vi.advanceTimersByTimeAsync(4900);
+    expect(captureHangSample).not.toHaveBeenCalled();
+    expect(show).not.toHaveBeenCalled();
   });
 
-  it("deferred unresponsive runs after the in-flight chain finishes", async () => {
-    const { installRendererFailureRecovery } = await import(
-      "@main/windows/renderer-failure-recovery.ts"
-    );
-    const pending: Array<() => void> = [];
-    const captureHangSample = vi.fn(
-      () =>
-        new Promise<{ file: null; ok: false; reason: "platform" }>(
-          (resolve) => {
-            pending.push(() =>
-              resolve({ file: null, ok: false, reason: "platform" })
-            );
-          }
-        )
-    );
-    installRendererFailureRecovery({
-      beforeLoadFailure: vi.fn(),
-      beforeRendererGone: vi.fn(),
-      captureHangSample,
-      isContentVisible: () => false,
-      isQuitting: () => false,
-      reloadAppEntry: vi.fn(),
-      window: window as never,
-    });
-
-    webListeners.get("unresponsive")?.();
-    // 第一条链还在采样，第二次 unresponsive 只能排队，不能丢掉。
-    webListeners.get("unresponsive")?.();
-    expect(captureHangSample).toHaveBeenCalledTimes(1);
-
-    pending[0]?.();
-    await vi.waitFor(() => expect(captureHangSample).toHaveBeenCalledTimes(2));
-    pending[1]?.();
-  });
-
-  it("logs a function-level JS stack before force-crashing", async () => {
-    const { installRendererFailureRecovery } = await import(
-      "@main/windows/renderer-failure-recovery.ts"
-    );
-    const captureHangStack = vi.fn(async () => ({
-      frames: [
-        {
-          column: 12,
-          functionName: "walkBlockTree",
-          line: 88,
-          url: "assets/markdown.js",
-        },
-      ],
-      ok: true,
-    }));
-    installRendererFailureRecovery({
-      beforeLoadFailure: vi.fn(),
-      beforeRendererGone: vi.fn(),
-      captureHangSample: vi.fn(async () => ({
-        file: null,
-        ok: false,
-        reason: "platform" as const,
-      })),
-      captureHangStack,
-      isContentVisible: () => true,
-      isQuitting: () => false,
-      reloadAppEntry: vi.fn(),
-      window: window as never,
-    });
-
-    webListeners.get("unresponsive")?.();
-
-    await vi.waitFor(() =>
-      expect(webContents.forcefullyCrashRenderer).toHaveBeenCalledOnce()
-    );
+  it("captures once without Electron unresponsive and ignores false recovery, stale and subframe replies", async () => {
+    const { wc, host, pong, captureHangSample, captureHangStack } = setup();
+    await vi.advanceTimersByTimeAsync(9100);
+    wc.emit("responsive");
+    pong(1);
+    pong(2, {});
+    wc.emit("unresponsive");
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(captureHangSample).toHaveBeenCalledOnce();
     expect(captureHangStack).toHaveBeenCalledOnce();
-    const stack = records.find(
-      (r) => r.scope === "renderer.failure" && r.msg === "renderer-hang-stack"
-    );
-    expect(stack?.ctx).toMatchObject({
-      frames: [
-        {
-          column: 12,
-          functionName: "walkBlockTree",
-          line: 88,
-          url: "assets/markdown.js",
-        },
-      ],
-      ok: true,
+    expect(record("renderer-hang-stack")?.ctx).toMatchObject({
+      frames: [{ functionName: "walkBlockTree", line: 88, column: 12 }],
     });
-    // 栈必须早于 force-crash：进程一杀就再也拿不到 JS 栈。
-    const stackIndex = records.findIndex(
-      (r) => r.scope === "renderer.failure" && r.msg === "renderer-hang-stack"
+    expect(show).toHaveBeenCalledWith(
+      host,
+      expect.objectContaining({
+        buttons: ["Keep waiting", "Reload interface"],
+        cancelId: 0,
+        defaultId: 0,
+      })
     );
-    const crashIndex = records.findIndex(
-      (r) => r.scope === "renderer.failure" && r.msg === "renderer-force-crash"
-    );
-    expect(stackIndex).toBeGreaterThanOrEqual(0);
-    expect(crashIndex).toBeGreaterThan(stackIndex);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(wc.send).toHaveBeenCalledTimes(2);
+    expect(wc.forcefullyCrashRenderer).not.toHaveBeenCalled();
+    pong();
+    expect(record("renderer-responsive")).toBeDefined();
   });
 
-  it("correlates unresponsive force-crash with the following process-gone", async () => {
-    const { installRendererFailureRecovery } = await import(
-      "@main/windows/renderer-failure-recovery.ts"
-    );
-    installRendererFailureRecovery({
-      beforeLoadFailure: vi.fn(),
-      beforeRendererGone: vi.fn(),
-      captureHangSample: vi.fn(async () => ({
-        file: null,
-        ok: false,
-        reason: "platform" as const,
-      })),
-      isContentVisible: () => true,
-      isQuitting: () => false,
-      reloadAppEntry: vi.fn(),
-      window: window as never,
-    });
-
-    webListeners.get("unresponsive")?.();
-    await vi.waitFor(() =>
-      expect(webContents.forcefullyCrashRenderer).toHaveBeenCalledOnce()
-    );
-    expect(
-      records.some(
-        (r) =>
-          r.scope === "renderer.failure" && r.msg === "renderer-hang-sample"
-      )
-    ).toBe(true);
-
-    const unresponsive = records.find(
-      (r) => r.scope === "renderer.failure" && r.msg === "renderer-unresponsive"
-    );
-    const forceCrash = records.find(
-      (r) => r.scope === "renderer.failure" && r.msg === "renderer-force-crash"
-    );
-    const incidentId = String(unresponsive?.ctx?.incidentId ?? "");
-    expect(incidentId).toMatch(/^[0-9a-f]{12}$/i);
-    expect(forceCrash?.ctx?.incidentId).toBe(incidentId);
-
-    webListeners.get("render-process-gone")?.(undefined, {
-      exitCode: 5,
-      reason: "crashed",
-    });
-
-    const gone = records.find(
-      (r) => r.scope === "renderer.failure" && r.msg === "render-process-gone"
-    );
-    expect(gone?.ctx).toMatchObject({
+  it("only reloads on explicit approval and a missed final probe, without a second prompt", async () => {
+    show.mockResolvedValue(reload);
+    const { wc, gone, reloadAppEntry } = setup();
+    wc.forcefullyCrashRenderer.mockImplementation(() => gone("killed"));
+    await vi.advanceTimersByTimeAsync(13_100);
+    expect(wc.send).toHaveBeenCalledTimes(3);
+    expect(wc.forcefullyCrashRenderer).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(wc.forcefullyCrashRenderer).toHaveBeenCalledOnce();
+    expect(reloadAppEntry).toHaveBeenCalledOnce();
+    expect(wc.loadURL).not.toHaveBeenCalled();
+    expect(show).toHaveBeenCalledOnce();
+    const incidentId = record("renderer-unresponsive")?.ctx?.incidentId;
+    expect(record("render-process-gone")?.ctx).toMatchObject({
       forceCrashed: true,
       hadUnresponsive: true,
       incidentId,
     });
-
-    const failure = records.find(
-      (r) => r.scope === "renderer.failure" && r.msg === "renderer-failure"
-    );
-    expect(failure?.ctx).toMatchObject({
-      incidentId,
-      kind: "unresponsive",
-    });
-    expect(String(failure?.ctx?.detail ?? "")).toContain(
-      "cause: unresponsive-force-crash"
-    );
+    for (const key of [
+      "renderer-hang-sample",
+      "renderer-hang-stack",
+      "renderer-force-crash",
+    ]) {
+      expect(record(key)?.ctx?.incidentId).toBe(incidentId);
+    }
+    expect(
+      records.findIndex((r) => r.msg === "renderer-hang-stack")
+    ).toBeLessThan(records.findIndex((r) => r.msg === "renderer-force-crash"));
   });
 
-  it("on force-crash failure presents once and does not link later process-gone", async () => {
-    webContents.forcefullyCrashRenderer.mockImplementationOnce(() => {
-      throw new Error("force failed");
+  it.each([
+    "pong",
+    "navigate",
+    "gone",
+    "quit",
+    "pid",
+    "blur",
+    "hide",
+    "minimize",
+    "suspend",
+    "lock-screen",
+  ])("cancels approved reload on %s during final confirmation", async (action) => {
+    show.mockResolvedValue(reload);
+    const { wc, host, pong, gone, isQuitting } = setup();
+    await vi.advanceTimersByTimeAsync(13_010);
+    expect(show).toHaveBeenCalledOnce();
+    if (action === "pong") pong();
+    else if (action === "navigate")
+      wc.emit("did-start-navigation", {
+        isMainFrame: true,
+        isSameDocument: false,
+        url: "file:///app.html",
+      });
+    else if (action === "gone") gone();
+    else if (action === "quit") isQuitting.mockReturnValue(true);
+    else if (action === "pid") wc.getOSProcessId.mockReturnValue(888);
+    else if (action === "suspend" || action === "lock-screen")
+      powerMonitor.emit(action);
+    else host.emit(action);
+    await vi.advanceTimersByTimeAsync(2500);
+    expect(wc.forcefullyCrashRenderer).not.toHaveBeenCalled();
+  });
+
+  it("cancels an open sheet on a real reply even if the old dialog later returns reload", async () => {
+    const decision = Promise.withResolvers<typeof reload>();
+    show.mockReturnValueOnce(decision.promise);
+    const { pong, wc } = setup();
+    await vi.advanceTimersByTimeAsync(13_010);
+    const signal = show.mock.calls[0]?.at(-1)?.signal;
+    expect(signal?.aborted).toBe(false);
+    pong();
+    expect(signal?.aborted).toBe(true);
+    decision.resolve(reload);
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(wc.forcefullyCrashRenderer).not.toHaveBeenCalled();
+  });
+
+  it("discards a recovered sample and handles a later hang independently", async () => {
+    const { wc, pong, captureHangSample, captureHangStack } = setup();
+    const sample = Promise.withResolvers<RendererHangSampleResult>();
+    captureHangSample.mockReturnValueOnce(sample.promise);
+    wc.emit("unresponsive");
+    wc.emit("unresponsive");
+    await vi.advanceTimersByTimeAsync(8050);
+    expect(captureHangSample).toHaveBeenCalledOnce();
+    pong();
+    sample.resolve({ file: null, ok: false, reason: "platform" });
+    await vi.advanceTimersByTimeAsync(10);
+    expect(captureHangStack).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(13_010);
+    expect(captureHangSample).toHaveBeenCalledTimes(2);
+    expect(show).toHaveBeenCalledOnce();
+  });
+
+  it("keeps the terminal window intact when collection or the dialog fails", async () => {
+    const { captureHangSample, window, wc } = setup();
+    captureHangSample.mockRejectedValueOnce(new Error("sample unavailable"));
+    show.mockRejectedValueOnce(new Error("dialog unavailable"));
+    await vi.advanceTimersByTimeAsync(26_010);
+    expect(show).toHaveBeenCalledOnce();
+    expect(wc.forcefullyCrashRenderer).not.toHaveBeenCalled();
+    expect(window.destroy).not.toHaveBeenCalled();
+    expect(record("unresponsive-handler-failed")).toBeDefined();
+  });
+
+  it.each([
+    "throw",
+    "missing exit",
+  ])("allows retry after %s only after another unanswered probe", async (mode) => {
+    const { wc, gone, reloadAppEntry, captureHangSample, rearmBoot } = setup();
+    show.mockResolvedValue(reload);
+    if (mode === "throw")
+      wc.forcefullyCrashRenderer.mockImplementationOnce(() => {
+        throw new Error("refused");
+      });
+    else wc.forcefullyCrashRenderer.mockImplementationOnce(() => undefined);
+    wc.forcefullyCrashRenderer.mockImplementationOnce(() => gone("killed"));
+    await vi.advanceTimersByTimeAsync(mode === "throw" ? 15_010 : 25_010);
+    expect(show).toHaveBeenLastCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        buttons: ["Keep waiting", "Retry"],
+        defaultId: 0,
+        cancelId: 0,
+        type: "error",
+      })
+    );
+    expect(wc.forcefullyCrashRenderer).toHaveBeenCalledOnce();
+    expect(reloadAppEntry).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(rearmBoot).toHaveBeenCalledOnce();
+    expect(reloadAppEntry).toHaveBeenCalledOnce();
+    expect(captureHangSample).toHaveBeenCalledOnce();
+  });
+
+  it("withdraws the retry dialog if the old page starts responding", async () => {
+    const { wc, pong, reloadAppEntry } = setup();
+    const decision = Promise.withResolvers<typeof reload>();
+    show.mockResolvedValueOnce(reload).mockReturnValueOnce(decision.promise);
+    wc.forcefullyCrashRenderer.mockImplementationOnce(() => {
+      throw new Error("refused");
     });
+    await vi.advanceTimersByTimeAsync(15_050);
+    const signal = show.mock.calls[1]?.at(-1)?.signal;
+    expect(signal?.aborted).toBe(false);
+    pong();
+    expect(signal?.aborted).toBe(true);
+    decision.resolve(reload);
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(wc.forcefullyCrashRenderer).toHaveBeenCalledOnce();
+    expect(reloadAppEntry).not.toHaveBeenCalled();
+  });
 
-    const { installRendererFailureRecovery } = await import(
-      "@main/windows/renderer-failure-recovery.ts"
-    );
-    installRendererFailureRecovery({
-      beforeLoadFailure: vi.fn(),
-      beforeRendererGone: vi.fn(),
-      captureHangSample: vi.fn(async () => ({
-        file: null,
-        ok: false,
-        reason: "platform" as const,
-      })),
-      isContentVisible: () => true,
-      isQuitting: () => false,
-      reloadAppEntry: vi.fn(),
-      window: window as never,
+  it("monitors a replacement document before load finishes and ignores the old pong", async () => {
+    const { wc, pong, rearmBoot, captureHangSample } = setup();
+    await vi.advanceTimersByTimeAsync(5100);
+    wc.emit("did-start-navigation", {
+      isMainFrame: true,
+      isSameDocument: false,
+      url: wc.getURL(),
     });
+    expect(rearmBoot).toHaveBeenCalledOnce();
+    wc.emit("did-navigate", {}, wc.getURL());
+    await vi.advanceTimersByTimeAsync(9200);
+    pong(1);
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(captureHangSample).toHaveBeenCalledOnce();
+    expect(show).toHaveBeenCalledOnce();
+  });
 
-    webListeners.get("unresponsive")?.();
-
-    const unresponsive = records.find(
-      (r) => r.scope === "renderer.failure" && r.msg === "renderer-unresponsive"
-    );
-    const incidentId = String(unresponsive?.ctx?.incidentId ?? "");
-    expect(incidentId).toMatch(/^[0-9a-f]{12}$/i);
-
-    await vi.waitFor(() =>
-      expect(
-        records.some(
-          (r) =>
-            r.scope === "renderer.failure" &&
-            r.msg === "renderer-failure" &&
-            r.ctx?.kind === "unresponsive"
-        )
-      ).toBe(true)
-    );
-    const failRecovery = records.find(
-      (r) =>
-        r.scope === "renderer.failure" &&
-        r.msg === "renderer-failure" &&
-        r.ctx?.incidentId === incidentId
-    );
-    expect(failRecovery?.ctx?.kind).toBe("unresponsive");
-    expect(String(failRecovery?.ctx?.detail ?? "")).toContain(
-      "unresponsive-force-crash-failed"
-    );
-    expect(
-      records.some(
-        (r) =>
-          r.scope === "renderer.failure" && r.msg === "renderer-force-crash"
-      )
-    ).toBe(false);
-
-    await vi.waitFor(() => expect(webContents.loadURL).toHaveBeenCalledOnce());
-    const firstLoadCalls = webContents.loadURL.mock.calls.length;
-
-    webListeners.get("render-process-gone")?.(undefined, {
-      exitCode: 5,
-      reason: "crashed",
+  it("does not attribute a later crash to a failed recovery", async () => {
+    const { wc, gone } = setup();
+    show.mockResolvedValue(reload);
+    wc.forcefullyCrashRenderer.mockImplementationOnce(() => {
+      throw new Error("gone");
     });
-
-    const gone = records.find(
-      (r) => r.scope === "renderer.failure" && r.msg === "render-process-gone"
-    );
-    expect(gone?.ctx).toMatchObject({
+    await vi.advanceTimersByTimeAsync(15_010);
+    expect(record("force-crash-failed")).toBeDefined();
+    gone();
+    const crash = record("render-process-gone");
+    expect(crash?.ctx).toMatchObject({
       forceCrashed: false,
       hadUnresponsive: true,
     });
-    expect(gone?.ctx?.incidentId).not.toBe(incidentId);
-
-    // Second incident may present its own recovery; first incident must not
-    // re-present via forceCrashed linkage.
-    const failures = records.filter(
-      (r) => r.scope === "renderer.failure" && r.msg === "renderer-failure"
+    expect(crash?.ctx?.incidentId).not.toBe(
+      record("renderer-unresponsive")?.ctx?.incidentId
     );
-    expect(
-      failures.filter((r) => r.ctx?.incidentId === incidentId)
-    ).toHaveLength(1);
-    expect(
-      failures.some(
-        (r) =>
-          r.ctx?.incidentId === incidentId &&
-          String(r.ctx?.detail ?? "").includes(
-            "cause: unresponsive-force-crash"
-          )
-      )
-    ).toBe(false);
-
-    // A distinct real crash after failed force may still recover once more.
-    await vi.waitFor(() =>
-      expect(webContents.loadURL.mock.calls.length).toBeGreaterThanOrEqual(
-        firstLoadCalls
-      )
-    );
+    expect(wc.loadURL).toHaveBeenCalledOnce();
   });
 
-  it("logs clean-exit at info only without recovery UI", async () => {
-    const { installRendererFailureRecovery } = await import(
-      "@main/windows/renderer-failure-recovery.ts"
-    );
-    const beforeRendererGone = vi.fn();
-    installRendererFailureRecovery({
-      beforeLoadFailure: vi.fn(),
-      beforeRendererGone,
-      isContentVisible: () => false,
-      isQuitting: () => true,
-      reloadAppEntry: vi.fn(),
-      window: window as never,
-    });
-
-    webListeners.get("render-process-gone")?.(undefined, {
-      exitCode: 0,
-      reason: "clean-exit",
-    });
-
-    expect(beforeRendererGone).toHaveBeenCalledOnce();
-    expect(
-      records.some(
-        (r) =>
-          r.scope === "renderer.failure" &&
-          r.msg === "render-process-gone" &&
-          r.level === "error"
-      )
-    ).toBe(false);
-    const clean = records.find(
-      (r) =>
-        r.scope === "renderer.failure" && r.msg === "render-process-clean-exit"
-    );
-    expect(clean?.level).toBe("info");
-    expect(webContents.loadURL).not.toHaveBeenCalled();
+  it("waits for a fresh foreground interval after system sleep, screen lock, and app blur", async () => {
+    const { wc, host, captureHangSample } = setup();
+    await vi.advanceTimersByTimeAsync(9100);
+    powerMonitor.emit("lock-screen");
+    powerMonitor.emit("suspend");
+    powerMonitor.emit("resume");
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(wc.send).toHaveBeenCalledTimes(2);
+    powerMonitor.emit("unlock-screen");
+    await vi.advanceTimersByTimeAsync(9100);
+    host.emit("blur");
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(wc.send).toHaveBeenCalledTimes(4);
+    host.emit("focus");
+    await vi.advanceTimersByTimeAsync(12_990);
+    expect(captureHangSample).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(20);
+    expect(captureHangSample).toHaveBeenCalledOnce();
+    wc.emit("destroyed");
+    expect(powerMonitor.listenerCount("suspend")).toBe(0);
+    expect(wc.ipc.listenerCount(PIER.RENDERER_PONG)).toBe(0);
   });
 });

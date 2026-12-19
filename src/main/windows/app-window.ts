@@ -1,5 +1,8 @@
 import type { BaseWindow, WebContents, WebContentsView } from "electron";
 
+/** Failed documents, including the static crash page, cannot answer workspace IPC. */
+export const unavailableWorkspaces = new WeakSet<AppWindow>();
+
 export interface AppWindow {
   readonly appView: WebContentsView | null;
   close(): void;

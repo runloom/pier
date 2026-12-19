@@ -1,9 +1,8 @@
 import {
-  type FilesTreeDirectoryLoadResult,
   getFilesTreeSnapshot,
   getPendingFilesTreeDirectoryLoad,
   getPendingFilesTreeRootLoad,
-  loadFilesTreeDirectory,
+  loadFilesTreeDirectoryWithDiscovery,
   reloadFilesTreeRoot,
 } from "./store.ts";
 import type { FilesTreeList } from "./visibility.ts";
@@ -24,7 +23,7 @@ export async function refreshFilesTreeDirectoryAfterPendingLoad(
   root: string,
   path: string,
   list: FilesTreeList
-): Promise<FilesTreeDirectoryLoadResult> {
+): Promise<boolean> {
   const activeLoad = getPendingFilesTreeDirectoryLoad(root, path);
   if (activeLoad) {
     await activeLoad.catch(() => undefined);
@@ -32,7 +31,12 @@ export async function refreshFilesTreeDirectoryAfterPendingLoad(
   if (
     getFilesTreeSnapshot(root).entriesByPath.get(path)?.kind !== "directory"
   ) {
-    return { ok: true };
+    return false;
   }
-  return await loadFilesTreeDirectory(root, path, list);
+  const { applied, result } = await loadFilesTreeDirectoryWithDiscovery(
+    root,
+    path,
+    list
+  );
+  return applied && result.ok;
 }

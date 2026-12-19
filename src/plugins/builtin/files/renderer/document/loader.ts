@@ -6,18 +6,13 @@ import {
   isFolderAccessBlockedError,
 } from "../editor/errors.ts";
 import { waitForSettledWithAbort } from "./async-drain.ts";
-import {
-  consumeDiskReplaceAuthorization,
-  protectsLocalBufferFromDisk,
-} from "./disk-protection.ts";
+import { consumeDiskReplaceAuthorization } from "./disk-protection.ts";
 import {
   getDocument,
   markDocumentDeletedOnDisk,
-  markDocumentDiskConflict,
   markDocumentError,
   markDocumentLoading,
   markDocumentReadResult,
-  setDocumentConflictContents,
 } from "./store.ts";
 import type { FilesDocument } from "./types.ts";
 
@@ -59,7 +54,6 @@ export class FileDocumentLoader {
       documentId: document.id,
       epoch,
       path,
-      reload,
       root,
     });
     this.#operations.set(document.id, operation);
@@ -130,7 +124,6 @@ export class FileDocumentLoader {
     documentId: string;
     epoch: number;
     path: string;
-    reload: boolean;
     root: string;
   }): Promise<void> {
     try {
@@ -142,26 +135,10 @@ export class FileDocumentLoader {
       if (this.#disposed || !this.#isCurrent(latest, input)) {
         return;
       }
-      // Atomic rewrite: delete then create must not block adopt of restored
-      // disk text. Force-adopt is a one-shot id authorization (banner); protect
-      // peeks it, and start()'s finally consumes when the chain ends.
-      if (input.reload && protectsLocalBufferFromDisk(latest)) {
-        if (!("revision" in result && result.revision === latest.revision)) {
-          markDocumentDiskConflict(latest.id);
-          if (result.kind === "text") {
-            setDocumentConflictContents(latest.id, result.contents);
-          }
-        }
-      } else {
-        markDocumentReadResult(latest.id, result);
-      }
+      markDocumentReadResult(latest.id, result);
     } catch (error) {
       const latest = getDocument(input.documentId);
-      if (
-        !this.#disposed &&
-        latest &&
-        (this.#documentEpochs.get(input.documentId) ?? 0) === input.epoch
-      ) {
+      if (!this.#disposed && this.#isCurrent(latest, input)) {
         if (isFileMissingError(error)) {
           markDocumentDeletedOnDisk(latest.id);
           return;

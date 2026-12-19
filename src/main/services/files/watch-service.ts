@@ -1,10 +1,11 @@
 import { type FSWatcher, watch as fsWatch } from "node:fs";
 import { access } from "node:fs/promises";
 import { relative, resolve, sep } from "node:path";
-import type {
-  FileWatchChange,
-  FileWatchChangeKind,
-  FileWatchEvent,
+import {
+  type FileWatchChange,
+  type FileWatchChangeKind,
+  type FileWatchEvent,
+  isFileWatchPathExcluded,
 } from "@shared/contracts/file/watch.ts";
 import { createLogger } from "@shared/logger.ts";
 
@@ -21,16 +22,6 @@ const DEFAULT_POLL_MS = 5000;
 export const FILE_WATCH_POLL_BACKOFF_MAX_MS = 60_000;
 /** 一批 flush 里并行探测路径存在性的上限；批量 checkout / 安装不得挤满 libuv 线程池。 */
 export const FILE_WATCH_PROBE_CONCURRENCY = 16;
-
-const NOISE_SEGMENTS = new Set([
-  ".git",
-  "node_modules",
-  ".DS_Store",
-  "dist",
-  "dist-electron",
-  ".next",
-  "coverage",
-]);
 
 /**
  * fs.watch 失败后重新尝试建立 watcher 的间隔。失败时轮询在退避中继续兜底；
@@ -70,6 +61,7 @@ export interface FileWatchService {
 interface RootListener {
   /** Client-provided root string; events are re-rooted so preload filters match. */
   clientRoot: string;
+  excludes: readonly string[];
   listener: (event: FileWatchEvent) => void;
 }
 
@@ -91,10 +83,19 @@ interface RootEntry {
   watcher: FSWatcher | null;
 }
 
+function publishCoverage(entry: RootEntry, only?: RootListener): void {
+  const coverage = entry.watcher
+    ? { excludes: [...entry.extraExcludes] }
+    : null;
+  for (const { clientRoot, listener } of only ? [only] : entry.listeners) {
+    listener({ changes: [], coverage, root: clientRoot });
+  }
+}
+
 function toRootRelativePosix(
   root: string,
   filename: string,
-  extraExcludes?: ReadonlySet<string>
+  extraExcludes: ReadonlySet<string>
 ): string | null {
   const absolute = resolve(root, filename);
   const rel = relative(root, absolute);
@@ -110,16 +111,7 @@ function toRootRelativePosix(
   if (posix.length === 0) {
     return null;
   }
-  const segments = posix.split("/");
-  if (
-    segments.some(
-      (segment) =>
-        NOISE_SEGMENTS.has(segment) || extraExcludes?.has(segment) === true
-    )
-  ) {
-    return null;
-  }
-  return posix;
+  return isFileWatchPathExcluded(posix, extraExcludes) ? null : posix;
 }
 
 async function defaultPathExists(absolutePath: string): Promise<boolean> {
@@ -205,6 +197,7 @@ export function createFileWatchService(
     }
     entry.firstPendingAt = null;
     entry.flushing = true;
+    const hasSentinel = entry.pending.has(".");
     const snapshot = [...entry.pending.entries()];
     entry.pending.clear();
     try {
@@ -222,6 +215,11 @@ export function createFileWatchService(
       // every event when the two strings differed (trailing form, etc.).
       for (const entryListener of entry.listeners) {
         entryListener.listener({ changes, root: entryListener.clientRoot });
+      }
+      // 轮询排队期间可能已恢复，或 fs.watch 本次没有给出文件名。
+      // 哨兵先作废旧 listing，再从当前递归监听开始建立新的覆盖。
+      if (hasSentinel && entry.watcher) {
+        publishCoverage(entry);
       }
     } finally {
       entry.flushing = false;
@@ -295,6 +293,7 @@ export function createFileWatchService(
         stopPollFallback(entry);
         // 下次失败重新从首档开始，不继承上一轮已经涨到的退避档位。
         entry.pollIntervalMs = pollMs;
+        publishCoverage(entry);
         log.info("fs-watch-recovered; polling stopped", { root });
         return;
       }
@@ -323,7 +322,8 @@ export function createFileWatchService(
         root,
         { recursive: true },
         (eventType, filename) => {
-          if (filename == null) {
+          if (filename == null || filename.length === 0) {
+            enqueue(entry, ".", "change");
             return;
           }
           const name =
@@ -346,6 +346,7 @@ export function createFileWatchService(
           // ignore close errors during recovery
         }
         entry.watcher = null;
+        publishCoverage(entry);
         startPollFallback(root, entry);
       });
       return true;
@@ -394,13 +395,24 @@ export function createFileWatchService(
         roots.set(resolvedRoot, entry);
         ensureWatcher(resolvedRoot, entry);
       }
-      for (const exclude of options?.excludes ?? []) {
-        if (exclude.length > 0 && !exclude.includes("/")) {
-          entry.extraExcludes.add(exclude);
-        }
+      const excludes =
+        options?.excludes?.filter(
+          (segment) => segment.length > 0 && !segment.includes("/")
+        ) ?? [];
+      const previousSize = entry.extraExcludes.size;
+      for (const segment of excludes) {
+        entry.extraExcludes.add(segment);
       }
-      const rootListener: RootListener = { clientRoot: root, listener };
+      const rootListener: RootListener = {
+        clientRoot: root,
+        excludes,
+        listener,
+      };
       entry.listeners.add(rootListener);
+      publishCoverage(
+        entry,
+        previousSize === entry.extraExcludes.size ? rootListener : undefined
+      );
       // 订阅建立后才启动兜底轮询：enqueue 需要至少一个 listener 才有意义。
       if (
         !entry.watcher &&
@@ -414,8 +426,22 @@ export function createFileWatchService(
         if (!current) {
           return;
         }
-        current.listeners.delete(rootListener);
+        if (!current.listeners.delete(rootListener)) {
+          return;
+        }
         if (current.listeners.size > 0) {
+          if (excludes.length > 0) {
+            const oldSize = current.extraExcludes.size;
+            current.extraExcludes.clear();
+            for (const subscriber of current.listeners) {
+              for (const segment of subscriber.excludes) {
+                current.extraExcludes.add(segment);
+              }
+            }
+            if (current.extraExcludes.size !== oldSize) {
+              publishCoverage(current);
+            }
+          }
           return;
         }
         if (current.timer) {

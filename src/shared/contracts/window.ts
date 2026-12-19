@@ -25,6 +25,8 @@ export interface WindowContext {
    * native terminal is firstResponder).
    */
   focused?: boolean;
+  /** Current window's surviving PTYs. A lost renderer cannot flush pending layout changes. */
+  liveTerminalPanelIds?: readonly string[];
   mode: WindowOpenMode;
   recordId: string;
   /**
@@ -32,7 +34,7 @@ export interface WindowContext {
    * Used when a window is created to host an in-flight panel transfer target.
    * Not exposed via WindowCreateOptions / command / CLI.
    */
-  startup?: { kind: "panel-transfer"; transferId: string };
+  startup?: { kind: "panel-transfer"; transferId: string } | undefined;
   windowId: string;
 }
 

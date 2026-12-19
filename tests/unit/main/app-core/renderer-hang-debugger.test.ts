@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { attachRendererHangDebugger } from "@main/windows/renderer-hang-debugger.ts";
 import { describe, expect, it, vi } from "vitest";
 
 interface FakeSession {
@@ -81,9 +82,6 @@ describe("renderer hang debugger", () => {
       },
     });
     const webContents = fakeWebContents(session);
-    const { attachRendererHangDebugger } = await import(
-      "@main/windows/renderer-hang-debugger.ts"
-    );
 
     const handle = attachRendererHangDebugger(webContents as never, {
       memorySampleIntervalMs: 60_000,
@@ -120,12 +118,41 @@ describe("renderer hang debugger", () => {
     );
   });
 
+  it("maps a paused frame without a URL to the parsed asset without leaking paths or queries", async () => {
+    const session = fakeSession({
+      "Debugger.pause": () =>
+        emitPaused(session, [
+          {
+            functionName: "refresh",
+            location: { scriptId: "37", lineNumber: 1, columnNumber: 12 },
+            url: "",
+          },
+        ]),
+    });
+    const handle = attachRendererHangDebugger(
+      fakeWebContents(session) as never
+    );
+    try {
+      session.listeners.get("message")?.({}, "Debugger.scriptParsed", {
+        scriptId: "37",
+        url: "file:///private/home/app/assets/editor.js?token=private",
+      });
+      expect((await handle?.captureStack())?.frames).toEqual([
+        {
+          functionName: "refresh",
+          line: 2,
+          column: 13,
+          url: "assets/editor.js",
+        },
+      ]);
+    } finally {
+      handle?.dispose();
+    }
+  });
+
   it("clears an armed pause-on-next-statement when the renderer had no stack", async () => {
     const session = fakeSession();
     const webContents = fakeWebContents(session);
-    const { attachRendererHangDebugger } = await import(
-      "@main/windows/renderer-hang-debugger.ts"
-    );
     const handle = attachRendererHangDebugger(webContents as never, {
       memorySampleIntervalMs: 60_000,
       session: session as never,
@@ -154,9 +181,6 @@ describe("renderer hang debugger", () => {
       }),
     });
     const webContents = fakeWebContents(session);
-    const { attachRendererHangDebugger } = await import(
-      "@main/windows/renderer-hang-debugger.ts"
-    );
 
     const handle = attachRendererHangDebugger(webContents as never, {
       memorySampleIntervalMs: 60_000,
@@ -183,9 +207,6 @@ describe("renderer hang debugger", () => {
       throw new Error("debugger unavailable");
     });
     const webContents = fakeWebContents(session);
-    const { attachRendererHangDebugger } = await import(
-      "@main/windows/renderer-hang-debugger.ts"
-    );
 
     expect(
       attachRendererHangDebugger(webContents as never, {

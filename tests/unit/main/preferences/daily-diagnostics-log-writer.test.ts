@@ -1,4 +1,13 @@
-import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  symlink,
+  utimes,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { LogRecord } from "@shared/logger.ts";
@@ -74,6 +83,97 @@ describe("daily diagnostics log writer", () => {
     expect(files).toContain("app-2026-07-06.jsonl");
     expect(files).toContain("app-2026-07-07.jsonl");
     expect(files).toContain("agent-events.jsonl");
+  });
+
+  async function writeAt(name: string, modified: string): Promise<void> {
+    const path = join(root, name);
+    const time = new Date(modified);
+    await writeFile(path, "data");
+    await utimes(path, time, time);
+  }
+
+  it("expires only native sample names strictly before the UTC retention cutoff", async () => {
+    const expired = "2026-06-21T23:59:59Z";
+    const boundary = "hang-012345abcdef-123.txt";
+    const unrelated = [
+      "hang-012345abcde-123.txt",
+      "hang-012345abcdeg-123.txt",
+      "hang-012345abcdef-0.txt",
+      "hang-012345abcdef-123.txt.bak",
+    ];
+    await writeAt("hang-abcdef012345-7.txt", expired);
+    await writeAt(boundary, "2026-06-22T00:00:00Z");
+    await Promise.all(unrelated.map((name) => writeAt(name, expired)));
+
+    const writer = createDailyDiagnosticsLogWriter({
+      diagnosticsDir: root,
+      maxDirBytes: 0,
+    });
+    await writer.pruneExpiredLogs();
+    expect((await readdir(root)).sort()).toEqual(
+      [boundary, ...unrelated].sort()
+    );
+  });
+
+  it("shares the budget by age and counts active logs and fresh samples without deleting them", async () => {
+    const active = "app-2026-07-06.jsonl";
+    const newer = "hang-111111111111-8.txt";
+    const writing = "hang-222222222222-8.txt";
+    await writeFile(join(root, active), "data");
+    await writeFile(join(root, "app-2026-07-05.jsonl"), "data");
+    await writeAt("hang-ffffffffffff-8.txt", "2026-07-06T09:00:00Z");
+    await writeAt(newer, "2026-07-06T10:00:00Z");
+    await writeAt(writing, "2026-07-06T10:20:29Z");
+
+    const writer = createDailyDiagnosticsLogWriter({
+      diagnosticsDir: root,
+      maxDirBytes: 12,
+    });
+    await writer.pruneExpiredLogs();
+    expect((await readdir(root)).sort()).toEqual([active, newer, writing]);
+
+    const tight = createDailyDiagnosticsLogWriter({
+      diagnosticsDir: root,
+      maxDirBytes: 1,
+    });
+    await tight.pruneExpiredLogs();
+    expect((await readdir(root)).sort()).toEqual([active, writing]);
+    vi.setSystemTime(new Date("2026-07-06T10:22:30Z"));
+    await tight.pruneExpiredLogs();
+    expect(await readdir(root)).toEqual([active]);
+  });
+
+  it("ignores matching directories and symlinks, including their target sizes", async () => {
+    const log = "app-2026-07-05.jsonl";
+    const oldLink = "app-2026-06-01.jsonl";
+    const sampleLink = "hang-123456abcdef-42.txt";
+    const directory = "hang-123456abcdef-43.txt";
+    await writeFile(join(root, log), "data");
+    await writeAt("notes.txt", "2026-07-06T10:20:29Z");
+    await symlink("notes.txt", join(root, oldLink));
+    await symlink("notes.txt", join(root, sampleLink));
+    await mkdir(join(root, directory));
+
+    const writer = createDailyDiagnosticsLogWriter({
+      diagnosticsDir: root,
+      maxDirBytes: 4,
+    });
+    await writer.pruneExpiredLogs();
+    expect((await readdir(root)).sort()).toEqual(
+      [log, oldLink, sampleLink, directory, "notes.txt"].sort()
+    );
+  });
+
+  it("does not prune through a linked diagnostics directory", async () => {
+    const target = await mkdtemp(join(root, "target-"));
+    const diagnosticsDir = join(root, "diagnostics");
+    await symlink(target, diagnosticsDir, "dir");
+    await writeFile(join(target, "app-2026-06-01.jsonl"), "keep");
+
+    await createDailyDiagnosticsLogWriter({
+      diagnosticsDir,
+    }).pruneExpiredLogs();
+    expect(await readdir(target)).toEqual(["app-2026-06-01.jsonl"]);
   });
 
   it("serializes circular, long, and oversized values without throwing", async () => {

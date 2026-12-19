@@ -68,6 +68,16 @@ export function createTaskService({
   >();
   const taskRuns = createTaskRunCoordinator({
     now,
+    onTerminalCreated(launch, runId, opened) {
+      const { taskId, projectRootPath, label } = launch;
+      recordStartedRun({ ...opened, projectRootPath, taskId });
+      recordLaunch(launch);
+      onTaskActivity?.onLaunched(opened.panelId, opened.windowId, {
+        taskId,
+        label,
+        runId,
+      });
+    },
     onChanged: (snapshot) => {
       onTaskRunsChanged?.(snapshot);
       for (const listener of runListeners) {
@@ -147,6 +157,16 @@ export function createTaskService({
     }
   }
 
+  // Recording history cannot determine whether a native task was started.
+  function recordLaunch(launch: TaskLaunchPlan): void {
+    recent
+      .recordLaunch(launch)
+      .then(() => invalidateCollectCache(launch.projectRootPath))
+      .catch((err: unknown) =>
+        console.error("[tasks] record launch failed:", err)
+      );
+  }
+
   const backgroundRuns = createTaskBackgroundRuns({
     completePanel: (panelId, exitCode, windowId) =>
       taskRuns.completePanel(panelId, exitCode, windowId),
@@ -164,16 +184,7 @@ export function createTaskService({
     },
     onRunTerminal: forgetSnapshotTasks,
     processEnvironment,
-    recordLaunch: (launch) => {
-      recent
-        .recordLaunch(launch)
-        .then(() => {
-          invalidateCollectCache(launch.projectRootPath);
-        })
-        .catch((err: unknown) => {
-          console.error("[tasks] record background launch failed:", err);
-        });
-    },
+    recordLaunch,
     ...(resolveProjectEnv ? { resolveProjectEnv } : {}),
     spawnBackgroundTask: spawnBackgroundTaskOption,
     startRun: (args) => taskRuns.start(args),
@@ -423,14 +434,7 @@ export function createTaskService({
       await recent.recordLaunch(launch);
       invalidateCollectCache(launch.projectRootPath);
     },
-    recordStarted({ panelId, projectRootPath, taskId, windowId }) {
-      recordStartedRun({
-        panelId,
-        projectRootPath,
-        taskId,
-        windowId,
-      });
-    },
+    recordStarted: recordStartedRun,
     async startBackgroundRun(args) {
       const result = await backgroundRuns.start(args);
       recordCoordinatorRun({
@@ -450,32 +454,18 @@ export function createTaskService({
       const result = await taskRuns.start({
         launches,
         mode: "terminal-tab",
-        openTerminal: async (launch, runId) => {
-          const opened = await openTerminal(launch, runId);
-          recordStartedRun({
-            panelId: opened.panelId,
-            projectRootPath: launch.projectRootPath,
-            taskId: launch.taskId,
-            windowId: opened.windowId,
-          });
-          await recent.recordLaunch(launch);
-          invalidateCollectCache(launch.projectRootPath);
-          onTaskActivity?.onLaunched(opened.panelId, opened.windowId, {
-            taskId: launch.taskId,
-            label: launch.label,
-            runId,
-          });
-          return opened;
-        },
+        openTerminal,
         projectRootPath,
         rootTaskId,
         ...(windowId ? { ownerWindowId: windowId } : {}),
       });
-      recordCoordinatorRun({
-        projectRootPath,
-        rootTaskId,
-        runId: result.runId,
-      });
+      if (!isTerminalRunStatus(result.snapshot.status)) {
+        recordCoordinatorRun({
+          projectRootPath,
+          rootTaskId,
+          runId: result.runId,
+        });
+      }
       return result;
     },
     statusRun(runId) {

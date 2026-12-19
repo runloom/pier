@@ -446,6 +446,61 @@ describeMockedMacOSWindowManager(
       ).toHaveBeenCalledWith(true);
     });
 
+    it("clears the transfer startup intent at attachment so a fresh page can mutate the workspace", async () => {
+      // Each fixture uses a fresh window manager and identity registry.
+      const { windowManager } = await import("@main/windows/manager.ts");
+      const { findWindowContext } = await import("@main/windows/identity.ts");
+      const startup = {
+        kind: "panel-transfer" as const,
+        transferId: "moved-tab",
+      };
+      windowManager.create({ id: "w-1", startup });
+      const win = windowManager.get("w-1")!;
+      signalRendererBoot();
+      windowManager.releaseRendererShow("w-1", "unrelated");
+      expect(findWindowContext(win)?.startup).toEqual(startup);
+      windowManager.releaseRendererShow("w-1", "panel-transfer");
+      expect(findWindowContext(win)?.startup).toBeUndefined();
+      expect(electronMock.baseWindow.show).toHaveBeenCalledOnce();
+    });
+
+    it("renews the deadline for repeated visible reloads and accepts only the latest boot challenge", async () => {
+      vi.useFakeTimers();
+      vi.spyOn(console, "error").mockImplementation(() => {});
+      // vi.resetModules isolates the IPC listeners and availability state.
+      const { windowManager } = await import("@main/windows/manager.ts");
+      const { unavailableWorkspaces } = await import(
+        "@main/windows/app-window.ts"
+      );
+      windowManager.create({ id: "main" });
+      const win = windowManager.get("main")!;
+      const navigate = () =>
+        electronMock.webListeners.get("did-start-navigation")?.({
+          isMainFrame: true,
+          isSameDocument: false,
+          url: "file:///renderer/index.html",
+        });
+      const stale = bootChallenge();
+      signalRendererBoot();
+      navigate();
+      expect(unavailableWorkspaces.has(win)).toBe(true);
+      bootChallenge();
+      electronMock.ipcMainListeners.get("pier://window:renderer-ready")?.(
+        { sender: electronMock.webContents },
+        stale
+      );
+      await vi.advanceTimersByTimeAsync(15_010);
+      expect(electronMock.showMessageBox).toHaveBeenCalledOnce();
+      // The default Retry loads a replacement. This one hangs again.
+      await vi.advanceTimersByTimeAsync(15_010);
+      expect(electronMock.showMessageBox).toHaveBeenCalledTimes(2);
+      signalRendererBoot();
+      expect(unavailableWorkspaces.has(win)).toBe(false);
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(electronMock.showMessageBox).toHaveBeenCalledTimes(2);
+      expect(electronMock.baseWindow.show).toHaveBeenCalledOnce();
+    });
+
     it("issues the boot challenge only to the requesting renderer", async () => {
       const { windowManager } = await import("@main/windows/manager.ts");
 
@@ -703,10 +758,7 @@ describeMockedMacOSWindowManager(
         "[renderer-failure-target] recovery failed:",
         expect.any(Error)
       );
-      expect(error).toHaveBeenCalledWith(
-        "[renderer-failure-target] destroy fallback failed:",
-        expect.any(Error)
-      );
+      expect(first.destroy).not.toHaveBeenCalled();
     });
 
     it("reports preload failures through the same native recovery prompt", async () => {
@@ -856,6 +908,28 @@ describeMockedMacOSWindowManager(
       expect(error).not.toHaveBeenCalled();
     });
 
+    it("keeps live PTY receipts across renderer loss until the host window actually closes", async () => {
+      // vi.resetModules creates a new registry per manager test.
+      const { windowManager } = await import("@main/windows/manager.ts");
+      const { nativeTerminalProcesses } = await import(
+        "@main/ipc/terminal/process/registry.ts"
+      );
+      windowManager.create({ id: "main" });
+      const receipt = nativeTerminalProcesses.begin("42::running-agent");
+      nativeTerminalProcesses.created(receipt);
+      const acceptsInput = nativeTerminalProcesses.inputGuard(
+        receipt.nativePanelId
+      );
+      electronMock.webListeners.get("render-process-gone")?.(undefined, {
+        exitCode: 9,
+        reason: "killed",
+      });
+      electronMock.webListeners.get("did-navigate")?.();
+      expect(acceptsInput()).toBe(true);
+      electronMock.hostListeners.get("closed")?.();
+      expect(acceptsInput()).toBe(false);
+    });
+
     it("reports an unexpected renderer exit through native recovery", async () => {
       const { windowManager } = await import("@main/windows/manager.ts");
       windowManager.create({ id: "main" });
@@ -880,7 +954,7 @@ describeMockedMacOSWindowManager(
       expect(prompt?.detail).toMatch(/incident: [0-9a-f]{12}/i);
     });
 
-    it("destroys the unusable window when native recovery chooses close", async () => {
+    it("uses normal window cleanup when native recovery chooses close", async () => {
       electronMock.showMessageBox.mockResolvedValueOnce({ response: 1 });
       const { windowManager } = await import("@main/windows/manager.ts");
       windowManager.create({ id: "main" });
@@ -894,7 +968,7 @@ describeMockedMacOSWindowManager(
       );
 
       await vi.waitFor(() =>
-        expect(electronMock.baseWindow.destroy).toHaveBeenCalledOnce()
+        expect(electronMock.baseWindow.close).toHaveBeenCalledOnce()
       );
       expect(electronMock.webContents.reload).not.toHaveBeenCalled();
     });

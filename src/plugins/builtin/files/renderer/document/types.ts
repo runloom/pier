@@ -208,6 +208,12 @@ export interface FilesDocument {
   capabilities: readonly FilesDocumentCapability[];
   /** 冲突 Compare 拉取的磁盘快照;非冲突态为 null。 */
   conflictDiskContents: string | null;
+  /** Last conflicting read, retained after Keep Mine. Never a write precondition. */
+  conflictDiskVersion?: {
+    mtimeMs: number | null;
+    revision: string | null;
+    size: number | null;
+  } | null;
   createdEmptyEol: FileWritableDocumentEol | null;
   currentContents: string;
   deletedOnDisk: boolean;

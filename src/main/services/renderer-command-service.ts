@@ -5,7 +5,9 @@ import type {
   RendererCommandEnvelope,
   RendererCommandResult,
 } from "@shared/contracts/renderer-command.ts";
+import type { TaskPanelRef } from "@shared/contracts/tasks.ts";
 import { createLogger } from "@shared/logger.ts";
+import { nativeTerminalProcesses } from "../ipc/terminal/process/registry.ts";
 
 const log = createLogger("renderer-command");
 
@@ -22,6 +24,11 @@ export interface RendererCommandHost {
 }
 
 export interface RendererCommandExecuteOptions {
+  /** Main-only receipt routing. BrowserWindow ids and WebContents ids differ. */
+  taskLaunch?: {
+    electronWindowId: string;
+    onCreated?: ((ref: TaskPanelRef) => void) | undefined;
+  };
   /** Override default 15s wait for this one command. */
   timeoutMs?: number;
   /** Explicit target window; required for panelTransfer.* (no focused fallback). */
@@ -43,8 +50,7 @@ export interface CreateRendererCommandServiceArgs {
 }
 
 interface PendingRequest {
-  expectedWebContentsId: number;
-  rejectTimer: ReturnType<typeof setTimeout>;
+  expectedWebContentsId: number | null;
   resolve(result: RendererCommandResult): void;
 }
 
@@ -157,18 +163,6 @@ export function createRendererCommandService({
           )
         );
       }
-      const webContentsId = host.send(envelope, targetWindowId, {
-        focus: shouldFocusRendererWindow(command),
-      });
-      if (webContentsId === null) {
-        return Promise.resolve(
-          failure(
-            requestId,
-            "no renderer window available",
-            targetWindowId ? "not_found" : "platform_unavailable"
-          )
-        );
-      }
       const { promise, resolve } =
         Promise.withResolvers<RendererCommandResult>();
       const effectiveTimeoutMs = timeoutForRendererCommand(
@@ -176,27 +170,83 @@ export function createRendererCommandService({
         options,
         timeoutMs
       );
-      const rejectTimer = setTimeout(() => {
+      let unwatch: (() => void) | undefined;
+      const release = () => {
+        clearTimeout(rejectTimer);
         pending.delete(requestId);
+        unwatch?.();
+      };
+      const finish = (result: RendererCommandResult) => {
+        release();
+        resolve(result);
+      };
+      const rejectTimer = setTimeout(() => {
         log.error("timed-out", {
           commandType: command.type,
           requestId,
           timeoutMs: effectiveTimeoutMs,
           windowId: targetWindowId ?? null,
         });
-        resolve(
+        finish(failure(requestId, "renderer command timed out"));
+      }, effectiveTimeoutMs);
+      const request: PendingRequest = {
+        expectedWebContentsId: null,
+        resolve(result) {
+          // A task's native receipt always precedes the renderer's success.
+          finish(
+            result.ok && unwatch
+              ? failure(requestId, "task terminal was not created")
+              : result
+          );
+        },
+      };
+      pending.set(requestId, request);
+      const taskLaunch = options?.taskLaunch;
+      if (taskLaunch && command.type === "terminal.open" && command.task) {
+        unwatch = nativeTerminalProcesses.watchTaskLaunch(
+          taskLaunch.electronWindowId,
+          command.launchId,
+          {
+            panelId: command.panelId,
+            runId: command.task.runId,
+            taskId: command.task.taskId,
+            settle(panelId) {
+              if (!panelId) {
+                finish(
+                  failure(
+                    requestId,
+                    "renderer lost before task terminal creation"
+                  )
+                );
+                return;
+              }
+              finish({
+                data: { panelId, context: command.context },
+                ok: true,
+                requestId,
+              });
+              taskLaunch.onCreated?.({ panelId, windowId: targetWindowId });
+            },
+          }
+        );
+      }
+      try {
+        request.expectedWebContentsId = host.send(envelope, targetWindowId, {
+          focus: shouldFocusRendererWindow(command),
+        });
+      } catch (error) {
+        release();
+        throw error;
+      }
+      if (request.expectedWebContentsId === null) {
+        finish(
           failure(
             requestId,
-            "renderer command timed out",
-            "platform_unavailable"
+            "no renderer window available",
+            targetWindowId ? "not_found" : "platform_unavailable"
           )
         );
-      }, effectiveTimeoutMs);
-      pending.set(requestId, {
-        expectedWebContentsId: webContentsId,
-        rejectTimer,
-        resolve,
-      });
+      }
       return promise;
     },
     resolve(result, senderWebContentsId) {
@@ -207,8 +257,6 @@ export function createRendererCommandService({
       if (request.expectedWebContentsId !== senderWebContentsId) {
         return;
       }
-      clearTimeout(request.rejectTimer);
-      pending.delete(result.requestId);
       request.resolve(result);
     },
   };

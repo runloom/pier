@@ -15,7 +15,7 @@ import type { SpawnBackgroundTask } from "./background-runner.ts";
 import type {
   CancelTaskRunOptions,
   TaskRunCoordinatorStartResult,
-  TaskRunTerminalOpenResult,
+  TaskRunTerminalOpen,
 } from "./run-coordinator.ts";
 
 export interface TaskSpawnRequest {
@@ -136,10 +136,7 @@ export interface TaskService {
   }): Promise<TaskRunCoordinatorStartResult>;
   startRun(args: {
     launches: readonly TaskLaunchPlan[];
-    openTerminal(
-      launch: TaskLaunchPlan,
-      runId: string
-    ): Promise<TaskRunTerminalOpenResult>;
+    openTerminal: TaskRunTerminalOpen;
     projectRootPath: string;
     rootTaskId: string;
     windowId?: string | undefined;

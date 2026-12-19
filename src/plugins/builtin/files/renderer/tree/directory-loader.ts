@@ -3,7 +3,6 @@ import type { FileEntry } from "@shared/contracts/file.ts";
 import {
   mergeDirectoryEntries,
   pruneDirectoryStatesForMissingEntries,
-  setDirectoryState,
 } from "./store-ops.ts";
 import type { FilesTreeList } from "./visibility.ts";
 
@@ -58,44 +57,47 @@ export function mergeLoadedDirectoryBranch(options: {
   entriesByPath: ReadonlyMap<string, FileEntry>;
   retainPaths: ReadonlySet<string>;
 }): MergedDirectoryBranch {
+  const { listings, failedPath } = options.branch;
+  const first = listings[0];
+  const last = listings.at(-1);
   let entriesByPath = options.entriesByPath;
-  let directoryStatesByPath = options.directoryStatesByPath;
-
-  for (const listing of options.branch.listings) {
+  let states = options.directoryStatesByPath;
+  if (first && last) {
+    // 整条紧凑链是一次展开，合并与裁剪各走一次全表，避免每层复制整树。
     entriesByPath = mergeDirectoryEntries(
       entriesByPath,
-      listing.path,
-      listing.entries,
-      options.retainPaths
+      last.path,
+      first === last ? last.entries : listings.flatMap((item) => item.entries),
+      options.retainPaths,
+      first.path
     );
+    states = pruneDirectoryStatesForMissingEntries(
+      states,
+      entriesByPath,
+      first.path
+    );
+  }
+
+  let nextStates: Map<string, PierDirectoryLoadState> | undefined;
+  function setState(path: string, state: PierDirectoryLoadState): void {
+    if ((nextStates ?? states).get(path) !== state) {
+      nextStates ??= new Map(states);
+      nextStates.set(path, state);
+    }
+  }
+  for (const listing of listings) {
     const hasVisibleChildren =
       listing.entries.length > 0 ||
       [...options.retainPaths].some(
         (retainPath) =>
           retainPath === listing.path ||
-          (listing.path === ""
-            ? retainPath.length > 0
-            : retainPath.startsWith(`${listing.path}/`))
+          listing.path === "" ||
+          retainPath.startsWith(`${listing.path}/`)
       );
-    directoryStatesByPath = setDirectoryState(
-      directoryStatesByPath,
-      listing.path,
-      hasVisibleChildren ? "loaded" : "empty"
-    );
-    directoryStatesByPath = pruneDirectoryStatesForMissingEntries(
-      directoryStatesByPath,
-      entriesByPath,
-      listing.path
-    );
+    setState(listing.path, hasVisibleChildren ? "loaded" : "empty");
   }
-
-  if (options.branch.failedPath !== undefined) {
-    directoryStatesByPath = setDirectoryState(
-      directoryStatesByPath,
-      options.branch.failedPath,
-      "error"
-    );
+  if (failedPath !== undefined) {
+    setState(failedPath, "error");
   }
-
-  return { directoryStatesByPath, entriesByPath };
+  return { directoryStatesByPath: nextStates ?? states, entriesByPath };
 }

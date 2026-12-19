@@ -13,6 +13,9 @@ const MAX_OBJECT_KEYS = 100;
 const MAX_JSONL_LINE_BYTES = 64 * 1024;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const APP_LOG_FILE_RE = /^app-(\d{4}-\d{2}-\d{2})(?:\.\d+)?\.jsonl$/;
+const HANG_SAMPLE_FILE_RE = /^hang-[0-9a-f]{12}-[1-9]\d*\.txt$/;
+// macOS sample writes directly to its final path. Leave a margin beyond its 6s timeout.
+const HANG_SAMPLE_GRACE_MS = 60_000;
 const SENSITIVE_KEY_NAMES: Record<string, true> = {
   accesskey: true,
   accesstoken: true,
@@ -396,65 +399,71 @@ export function createDailyDiagnosticsLogWriter(
       return queue;
     },
     async pruneExpiredLogs() {
-      await fs.mkdir(options.diagnosticsDir, { mode: 0o700, recursive: true });
-      const cutoff = startOfUtcDay(now()) - retentionDays * DAY_MS;
-      const entries = await fs.readdir(options.diagnosticsDir);
-      const survivors: Array<{ dayMs: number; name: string }> = [];
+      const { diagnosticsDir } = options;
+      await fs.mkdir(diagnosticsDir, { mode: 0o700, recursive: true });
+      if (!(await fs.lstat(diagnosticsDir)).isDirectory()) {
+        return;
+      }
+      const entries = await fs.readdir(diagnosticsDir);
+      const current = now();
+      const cutoff = startOfUtcDay(current) - retentionDays * DAY_MS;
+      const activeName = `app-${dayKey(current)}.jsonl`;
+      const sampleCutoff = current.getTime() - HANG_SAMPLE_GRACE_MS;
+      const candidates: Array<{ name: string; size: number; timeMs: number }> =
+        [];
+      let totalBytes = 0;
 
       await Promise.all(
-        entries.map(async (entry) => {
-          const match = APP_LOG_FILE_RE.exec(entry);
-          const matchedDay = match?.[1];
-          if (!matchedDay) {
+        entries.map(async (name) => {
+          const logDay = APP_LOG_FILE_RE.exec(name)?.[1];
+          if (!(logDay || HANG_SAMPLE_FILE_RE.test(name))) {
             return;
           }
-          const entryTime = Date.parse(`${matchedDay}T00:00:00.000Z`);
-          if (!Number.isFinite(entryTime)) {
+          const path = join(diagnosticsDir, name);
+          const stat = await fs
+            .lstat(path)
+            .catch((err: NodeJS.ErrnoException) => {
+              if (err.code === "ENOENT") {
+                return null;
+              }
+              throw err;
+            });
+          if (!stat?.isFile()) {
             return;
           }
-          if (entryTime < cutoff) {
-            await fs.rm(join(options.diagnosticsDir, entry), { force: true });
+          const timeMs = logDay
+            ? Date.parse(`${logDay}T00:00:00.000Z`)
+            : stat.mtimeMs;
+          if (!Number.isFinite(timeMs)) {
             return;
           }
-          survivors.push({ name: entry, dayMs: entryTime });
+          const active =
+            name === activeName || (!logDay && timeMs >= sampleCutoff);
+          if (!active && timeMs < cutoff) {
+            await fs.rm(path, { force: true });
+            return;
+          }
+          totalBytes += stat.size;
+          if (!active && maxDirBytes > 0) {
+            candidates.push({ name, size: stat.size, timeMs });
+          }
         })
       );
 
-      if (maxDirBytes <= 0 || survivors.length === 0) {
+      if (maxDirBytes <= 0 || totalBytes <= maxDirBytes) {
         return;
       }
-      const sized = await Promise.all(
-        survivors.map(async ({ name, dayMs }) => {
-          try {
-            const stat = await fs.stat(join(options.diagnosticsDir, name));
-            return { name, dayMs, size: stat.size };
-          } catch {
-            return { name, dayMs, size: 0 };
-          }
-        })
-      );
-      let totalBytes = 0;
-      for (const file of sized) {
-        totalBytes += file.size;
-      }
-      if (totalBytes <= maxDirBytes) {
-        return;
-      }
-      sized.sort(
+      candidates.sort(
         (a, b) =>
-          a.dayMs - b.dayMs ||
+          a.timeMs - b.timeMs ||
           a.name.localeCompare(b.name, undefined, { numeric: true })
       );
-      const today = dayKey(now());
-      for (const file of sized) {
+      for (const file of candidates) {
         if (totalBytes <= maxDirBytes) {
           break;
         }
-        if (file.name === `app-${today}.jsonl`) {
-          continue;
-        }
         try {
-          await fs.rm(join(options.diagnosticsDir, file.name), { force: true });
+          await fs.rm(join(diagnosticsDir, file.name), { force: true });
           totalBytes -= file.size;
         } catch {
           // Best effort: another process may already have removed it.

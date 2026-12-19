@@ -251,6 +251,7 @@ describe("explicit close does not auto-close sibling terminals", () => {
 
     expect(forwardToWindowMock).not.toHaveBeenCalled();
     expect(hasAgentPresenceMock).toHaveBeenCalledWith("term-osc-iso", "42");
+    expect(process.closeOnExit).toBeUndefined();
   });
 
   it("still auto-closes an ordinary shell with no agent presence", () => {
@@ -271,6 +272,7 @@ describe("explicit close does not auto-close sibling terminals", () => {
       false
     );
 
+    expect(process).toMatchObject({ closeOnExit: true, exited: true });
     expect(forwardToWindowMock).toHaveBeenCalledWith(
       42,
       PIER_BROADCAST.TERMINAL_SURFACE_CLOSE_REQUEST,

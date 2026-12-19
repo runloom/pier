@@ -106,25 +106,16 @@ export class RendererResourceFailureCoordinator {
       if (window.isDestroyed() || target.isQuitting()) continue;
       try {
         if (response === 0) target.retry();
-        else window.destroy();
+        else window.close();
       } catch (error) {
         console.error("[renderer-failure-target] recovery failed:", error);
-        if (response === 0 && !window.isDestroyed()) {
-          try {
-            window.destroy();
-          } catch (destroyError) {
-            console.error(
-              "[renderer-failure-target] destroy fallback failed:",
-              destroyError
-            );
-          }
-        }
       }
     }
   }
 
   private handlePromptFailure(error: unknown): void {
+    this.affected.clear();
+    this.promptPending = false;
     console.error("[renderer-failure-feedback] failed:", error);
-    this.applyDecision(1);
   }
 }

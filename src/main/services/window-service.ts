@@ -13,6 +13,7 @@ import {
   readPreferredOpenWindowRecordIds,
   readWindowRecordLayout,
 } from "../state/window-record-state.ts";
+import { unavailableWorkspaces } from "../windows/app-window.ts";
 import { findWindowContext } from "../windows/identity.ts";
 import {
   type WindowBounds,
@@ -149,12 +150,27 @@ function isWindowRecordOpenInLiveWindow(recordId: string): boolean {
 export function createWindowService(
   args: CreateWindowServiceArgs = {}
 ): WindowService {
+  // Keep native teardown, transfer settlement and store flushes on the usual
+  // path. A failed document has no workspace listener, even on app quit.
+  const canSend = (windowId: string) => {
+    const window = windowManager.get(windowId);
+    return !(window && unavailableWorkspaces.has(window));
+  };
   setWindowCloseHooks({
-    finalizeRendererClose:
-      args.finalizeRendererClose ?? (async () => undefined),
+    finalizeRendererClose: async (id, transition, outcome) => {
+      if (canSend(id))
+        await args.finalizeRendererClose?.(id, transition, outcome);
+    },
     flushCriticalState: args.flushCriticalState ?? (async () => undefined),
-    prepareRendererClose: args.prepareRendererClose ?? (async () => undefined),
-    reportCloseFailure: args.reportCloseFailure ?? (async () => undefined),
+    prepareRendererClose: async (id, reason, transition) => {
+      if (canSend(id))
+        await args.prepareRendererClose?.(id, reason, transition);
+    },
+    reportCloseFailure: async (id, error) => {
+      // A main-side flush can fail too. Use the native fallback immediately.
+      if (!canSend(id)) throw new Error("no renderer window available");
+      await args.reportCloseFailure?.(id, error);
+    },
     reportCloseFailureFallback:
       args.reportCloseFailureFallback ?? (() => undefined),
     settlePanelTransferBeforeClose:

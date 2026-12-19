@@ -123,12 +123,12 @@ export function useFilesTreeSnapshot(
   const t = useMemo(() => createFilesTranslate(context), [context]);
 
   useEffect(() => {
+    ensureFilesTreeWatch(context, watchHub, root, list);
     loadFilesTreeRoot(
       root,
       list,
       t("panel.loadError.fallback", "Failed to load files")
     );
-    ensureFilesTreeWatch(context, watchHub, root, list);
   }, [context, list, root, t, watchHub]);
 
   return snapshot;

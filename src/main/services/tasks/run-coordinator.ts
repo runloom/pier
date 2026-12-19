@@ -1,7 +1,8 @@
+import { isActiveTaskRunNodeStatus } from "@shared/contracts/task-run-status.ts";
 import type {
   TaskLaunchPlan,
+  TaskPanelRef,
   TaskRunControlEntry,
-  TaskRunNodeStatus,
   TaskRunSnapshot,
   TaskRunsSnapshot,
   TaskSpawnMode,
@@ -23,15 +24,11 @@ import {
 export type { CancelTaskRunOptions } from "./run-state.ts";
 export type TaskRunLaunchPlan = TaskLaunchPlan;
 
-export interface TaskRunTerminalOpenResult {
-  panelId: string;
-  windowId?: string | undefined;
-}
-
-type TaskRunTerminalOpen = (
+export type TaskRunTerminalOpen = (
   launch: TaskRunLaunchPlan,
-  runId: string
-) => Promise<TaskRunTerminalOpenResult>;
+  runId: string,
+  bind: (opened: TaskPanelRef) => void
+) => Promise<TaskPanelRef>;
 
 export interface TaskRunCoordinatorStartArgs {
   launches: readonly TaskRunLaunchPlan[];
@@ -88,6 +85,11 @@ export interface TaskRunCoordinator {
 export interface CreateTaskRunCoordinatorOptions {
   now?: () => number;
   onChanged?: ((snapshot: TaskRunsSnapshot) => void) | undefined;
+  onTerminalCreated?(
+    launch: TaskLaunchPlan,
+    runId: string,
+    opened: TaskPanelRef
+  ): void;
   openTerminal?: TaskRunTerminalOpen;
   retainedRunLimit?: number;
 }
@@ -101,6 +103,7 @@ function taskRunId(now: number, sequence: number): string {
 export function createTaskRunCoordinator({
   now = () => Date.now(),
   onChanged,
+  onTerminalCreated,
   openTerminal: defaultOpenTerminal,
   retainedRunLimit = 100,
 }: CreateTaskRunCoordinatorOptions = {}): TaskRunCoordinator {
@@ -131,11 +134,15 @@ export function createTaskRunCoordinator({
     publish();
   };
 
-  const isTerminalStatus = (status: TaskRunNodeStatus): boolean =>
-    status === "blocked" ||
-    status === "cancelled" ||
-    status === "failed" ||
-    status === "succeeded";
+  const forgetRun = (runId: string) => {
+    for (const node of runs.get(runId)?.nodes.values() ?? []) {
+      if (!node.panelId) continue;
+      const key = panelNodeKey(node.panelId, node.windowId);
+      if (panelToRunNode.get(key)?.runId === runId) panelToRunNode.delete(key);
+    }
+    runs.delete(runId);
+    runOpenTerminal.delete(runId);
+  };
 
   const sweepFinishedRuns = (): void => {
     if (retainedRunLimit <= 0) {
@@ -145,22 +152,14 @@ export function createTaskRunCoordinator({
       return;
     }
     const finishedRunIds = [...runs.entries()]
-      .filter(([, run]) => isTerminalStatus(aggregateStatus(run)))
+      .filter(([, run]) => !isActiveTaskRunNodeStatus(aggregateStatus(run)))
       .map(([runId]) => runId);
     while (finishedRunIds.length > retainedRunLimit) {
       const runId = finishedRunIds.shift();
       if (!runId) {
         return;
       }
-      const run = runs.get(runId);
-      for (const panelId of run?.panelIds ?? []) {
-        const node = [...(run?.nodes.values() ?? [])].find(
-          (candidate) => candidate.panelId === panelId
-        );
-        panelToRunNode.delete(panelNodeKey(panelId, node?.windowId));
-      }
-      runs.delete(runId);
-      runOpenTerminal.delete(runId);
+      forgetRun(runId);
     }
   };
 
@@ -175,18 +174,28 @@ export function createTaskRunCoordinator({
     }
     node.status = "running";
     touch(run);
-    try {
-      const opened = await openTerminal(node.launch, run.runId);
+    // Publish at native creation, before another document reads the session or
+    // a fast exit arrives. The later open result must never rebind a closed node.
+    const bind = (opened: TaskPanelRef) => {
+      if (node.panelId) return;
       node.panelId = opened.panelId;
       node.windowId = opened.windowId;
-      run.ownerWindowId ??= opened.windowId;
+      if (!run.panelIds.length && opened.windowId)
+        run.ownerWindowId = opened.windowId;
       panelToRunNode.set(panelNodeKey(opened.panelId, opened.windowId), {
         runId: run.runId,
         taskId,
       });
       run.panelIds = [...run.panelIds, opened.panelId];
+      if (run.mode === "terminal-tab")
+        onTerminalCreated?.(node.launch, run.runId, opened);
       touch(run);
+    };
+    try {
+      bind(await openTerminal(node.launch, run.runId, bind));
     } catch (error) {
+      // A lost acknowledgement cannot undo an already committed launch.
+      if (node.panelId) return;
       node.status = "failed";
       touch(run);
       throw error;
@@ -472,14 +481,7 @@ export function createTaskRunCoordinator({
       try {
         await schedule(run, terminalOpen);
       } catch (error) {
-        for (const panelId of run.panelIds) {
-          const node = [...run.nodes.values()].find(
-            (candidate) => candidate.panelId === panelId
-          );
-          panelToRunNode.delete(panelNodeKey(panelId, node?.windowId));
-        }
-        runs.delete(runId);
-        runOpenTerminal.delete(runId);
+        forgetRun(runId);
         publish();
         throw error;
       }

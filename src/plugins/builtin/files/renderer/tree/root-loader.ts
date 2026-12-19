@@ -1,9 +1,11 @@
 import { EXPAND_ALL_DEFAULT_MAX_CONCURRENT_LISTS } from "@pier/ui/file/tree-expansion-apply.ts";
 import { isFolderAccessBlockedError } from "../editor/errors.ts";
+import { startFilesPhase } from "../hang-breadcrumb.ts";
 import { collectFilesTreeRestoreDirectoryPaths } from "./expansion-persist.ts";
 import {
   type FilesTreeDirectoryLoadDetails,
   type FilesTreeSnapshot,
+  type FilesTreeWatch,
   invalidateSupersededDirectoryLoads,
   pendingRetainPathSet,
   toFilesTreeErrorMessage,
@@ -28,6 +30,7 @@ interface RootLoadSession {
   rootLoadPromise: Promise<void> | null;
   snapshot: FilesTreeSnapshot;
   visibilityPredicate: ((path: string) => boolean) | null;
+  watch: FilesTreeWatch | null;
 }
 
 type LoadDirectory = (path: string) => Promise<unknown>;
@@ -112,6 +115,7 @@ export function beginFilesTreeRootLoad(
   loadDirectory: LoadDirectory
 ): Promise<void> {
   const loadGeneration = session.rootLoadGeneration;
+  const watch = session.watch;
   if (list.isPathVisible) {
     session.visibilityPredicate = (path) =>
       list.isPathVisible?.(root, path) ?? true;
@@ -149,36 +153,44 @@ export function beginFilesTreeRootLoad(
       }
       // Prefer merge whenever we already had a tree: avoids wipe-on-reload and
       // preserves expanded nested listings for dirs still present at root.
-      const useMerge = force || hadLoadedEntries;
-      const nextEntriesByPath = useMerge
-        ? mergeDirectoryEntries(
-            session.snapshot.entriesByPath,
-            "",
-            entries,
-            pendingRetainPathSet(root)
-          )
-        : entriesByPath(entries);
-      invalidateSupersededDirectoryLoads(
-        session.directoryLoadPromises.keys(),
-        session.directoryLoadGenerations,
-        nextEntriesByPath,
-        ""
-      );
-      const nextDirectoryStates = useMerge
-        ? pruneDirectoryStatesForMissingEntries(
-            session.snapshot.directoryStatesByPath,
-            nextEntriesByPath,
-            ""
-          )
-        : new Map();
-      session.snapshot = {
-        directoryStatesByPath: nextDirectoryStates,
-        entriesByPath: nextEntriesByPath,
-        rootError: null,
-        rootErrorFolderAccessBlocked: false,
-        rootLoaded: true,
-        rootLoading: false,
-      };
+      const end = startFilesPhase("tree-refresh");
+      try {
+        const useMerge = force || hadLoadedEntries;
+        const nextEntriesByPath = useMerge
+          ? mergeDirectoryEntries(
+              session.snapshot.entriesByPath,
+              "",
+              entries,
+              pendingRetainPathSet(root)
+            )
+          : entriesByPath(entries);
+        invalidateSupersededDirectoryLoads(
+          session.directoryLoadPromises.keys(),
+          session.directoryLoadGenerations,
+          nextEntriesByPath,
+          ""
+        );
+        const nextDirectoryStates = useMerge
+          ? pruneDirectoryStatesForMissingEntries(
+              session.snapshot.directoryStatesByPath,
+              nextEntriesByPath,
+              ""
+            )
+          : new Map();
+        if (watch && watch === session.watch) {
+          watch.rootListed = true;
+        }
+        session.snapshot = {
+          directoryStatesByPath: nextDirectoryStates,
+          entriesByPath: nextEntriesByPath,
+          rootError: null,
+          rootErrorFolderAccessBlocked: false,
+          rootLoaded: true,
+          rootLoading: false,
+        };
+      } finally {
+        end();
+      }
       const restore = force
         ? undefined
         : restorePersistedExpandedListings(

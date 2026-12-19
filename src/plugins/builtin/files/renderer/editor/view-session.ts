@@ -11,6 +11,7 @@ import type {
   FilesDocumentLanguage,
 } from "../document/types.ts";
 import { setFileChangePeek } from "../git-changes/source-widget.ts";
+import { startFilesPhase } from "../hang-breadcrumb.ts";
 import {
   cancelQueuedFilesLspHover,
   clearFilesLspHover,
@@ -21,6 +22,7 @@ import type {
   FileEditorLspHoverResult,
   FileEditorViewPresentation,
 } from "./adapter-types.ts";
+import { cmLanguageExtension } from "./cm-language.ts";
 import type {
   EditorSearchOptions,
   EditorSearchState,
@@ -51,8 +53,9 @@ import {
   selectAllEditorMatches,
 } from "./view-operations.ts";
 import {
+  applyEditorSnapshot,
+  captureEditorSnapshot,
   restoreFileEditorScroll,
-  revealFileEditorOffset,
 } from "./view-scroll.ts";
 import {
   bindEditorScrollCapture,
@@ -165,23 +168,25 @@ export class FileEditorViewSession {
     this.#view = new EditorView({ parent, state });
     this.#view.scrollDOM.dataset.scrollbar = "stable";
     this.#bindScrollCapture(this.#view);
-    this.syncDocument(document);
+    // A detached view may still contain the text from before a disk change.
+    if (this.#savedState) {
+      this.#savedState = null;
+      this.#document = null;
+      this.syncDocument(document);
+    }
     if (restoreScroll) {
       restoreFileEditorScroll(this.#view, this.#scroll);
     }
   }
   updatePresentation(presentation: FileEditorViewPresentation): void {
     this.#presentation = presentation;
-    const view = this.#view;
-    if (view) {
-      view.dispatch({
-        effects: this.#ariaCompartment.reconfigure(
-          EditorView.contentAttributes.of({
-            "aria-label": presentation.ariaLabel,
-          })
-        ),
-      });
-    }
+    this.#view?.dispatch({
+      effects: this.#ariaCompartment.reconfigure(
+        EditorView.contentAttributes.of({
+          "aria-label": presentation.ariaLabel,
+        })
+      ),
+    });
   }
   setHostReadOnly(readOnly: boolean): void {
     if (this.#hostReadOnly === readOnly) return;
@@ -196,6 +201,8 @@ export class FileEditorViewSession {
     }
   }
   syncDocument(document: FilesDocument): void {
+    // Store notifications cover every open session, including unchanged tabs.
+    if (this.#document === document) return;
     this.#document = document;
     const languageToolEffects = this.#languageTools.syncDocument(document);
     const view = this.#view;
@@ -228,7 +235,9 @@ export class FileEditorViewSession {
       this.#configuredPath !== chrome.path
     ) {
       effects.push(
-        this.#languageCompartment.reconfigure(chrome.languageExtension ?? [])
+        this.#languageCompartment.reconfigure(
+          cmLanguageExtension(chrome.language, chrome.path) ?? []
+        )
       );
       this.#configuredLanguage = chrome.language;
       this.#configuredPath = chrome.path;
@@ -238,10 +247,16 @@ export class FileEditorViewSession {
       view.dispatch({ effects });
       this.#languageTools.commitPendingStatus();
     }
-    const currentValue = view.state.doc.toString();
-    if (currentValue === document.currentContents) {
+    const current = view.state.doc;
+    if (
+      current.length === document.currentContents.length &&
+      current.toString() === document.currentContents
+    )
       return;
-    }
+    const done = startFilesPhase("document-sync", {
+      mode: "source",
+      path: chrome.path,
+    });
     this.#syncingDocument = true;
     try {
       view.dispatch({
@@ -249,11 +264,12 @@ export class FileEditorViewSession {
         changes: {
           from: 0,
           insert: document.currentContents,
-          to: currentValue.length,
+          to: current.length,
         },
       });
     } finally {
       this.#syncingDocument = false;
+      done();
     }
   }
   detach(parent?: HTMLElement): boolean {
@@ -275,8 +291,16 @@ export class FileEditorViewSession {
     this.#savedState = view.state.update({
       effects: setFileChangePeek.of(null),
     }).state;
-    view.destroy();
-    this.#view = null;
+    const done = startFilesPhase("editor-destroy", {
+      mode: "source",
+      path: this.#configuredPath,
+    });
+    try {
+      view.destroy();
+      this.#view = null;
+    } finally {
+      done();
+    }
     return true;
   }
   dispose(): void {
@@ -298,51 +322,15 @@ export class FileEditorViewSession {
     this.#scrollListener?.();
     this.#scrollListener = null;
   }
-  captureSnapshot(): {
-    selection?: { anchor: number; head: number };
-    scroll: { left: number; top: number };
-  } {
-    const view = this.#view;
-    if (view) {
-      this.#captureScrollFromView(view);
-      const main = view.state.selection.main;
-      return {
-        selection: { anchor: main.anchor, head: main.head },
-        scroll: { ...this.#scroll },
-      };
-    }
-    const saved = this.#savedState;
-    if (saved) {
-      const main = saved.selection.main;
-      return {
-        selection: { anchor: main.anchor, head: main.head },
-        scroll: { ...this.#scroll },
-      };
-    }
-    return { scroll: { ...this.#scroll } };
+  captureSnapshot() {
+    if (this.#view) this.#captureScrollFromView(this.#view);
+    return captureEditorSnapshot(this.#view, this.#savedState, this.#scroll);
   }
   applySnapshot(snapshot: {
     selection?: { anchor: number; head: number };
     scroll?: { left: number; top: number };
   }): void {
-    if (snapshot.scroll) {
-      this.#scroll = { left: snapshot.scroll.left, top: snapshot.scroll.top };
-    }
-    const view = this.#view;
-    if (!view) return;
-    if (snapshot.selection) {
-      revealFileEditorOffset(view, snapshot.selection.anchor, {
-        head: snapshot.selection.head,
-        resetHorizontal: true,
-        y: "start",
-      });
-      this.#scroll = {
-        left: view.scrollDOM.scrollLeft,
-        top: view.scrollDOM.scrollTop,
-      };
-      return;
-    }
-    if (snapshot.scroll) restoreFileEditorScroll(view, this.#scroll);
+    this.#scroll = applyEditorSnapshot(this.#view, snapshot, this.#scroll);
   }
   revealOffset(offset: number): void {
     this.applySnapshot({ selection: { anchor: offset, head: offset } });

@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { PIER } from "@shared/ipc-channels.ts";
 import { app, ipcMain } from "electron";
-import type { AppWindow } from "./app-window.ts";
+import { type AppWindow, unavailableWorkspaces } from "./app-window.ts";
 
 const RENDERER_BOOT_TIMEOUT_MS = 15_000;
 
@@ -14,7 +14,6 @@ export interface RendererShowGate {
   /** Re-arm boot handshake without navigating (caller loads the app entry). */
   rearmBoot(): void;
   releaseHold(reason: string): void;
-  retry(): void;
   setReadyTimeoutHandler(handler: () => void): void;
 }
 
@@ -90,7 +89,9 @@ export function createRendererShowGate(input: {
       return;
     }
     trace("boot-ready");
-    showOnce();
+    unavailableWorkspaces.delete(window);
+    if (didShow) cancel();
+    else showOnce();
   }
   function handleRendererBootRequest(event: Electron.IpcMainEvent): void {
     if (event.sender !== window.webContents || bootChallenge !== null) return;
@@ -138,6 +139,8 @@ export function createRendererShowGate(input: {
   startBootDeadline();
   const rearmBoot = () => {
     cancel();
+    pendingShow = false;
+    unavailableWorkspaces.add(window);
     arm();
     startBootDeadline();
   };
@@ -166,12 +169,6 @@ export function createRendererShowGate(input: {
       if (pendingShow && holds.size === 0) {
         performShow();
       }
-    },
-    retry: () => {
-      if (!didShow) {
-        rearmBoot();
-      }
-      window.webContents.reload();
     },
     setReadyTimeoutHandler: (handler) => {
       onReadyTimeout = handler;

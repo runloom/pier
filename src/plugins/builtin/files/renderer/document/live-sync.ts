@@ -177,7 +177,7 @@ export function maybeAdoptDiskAfterDirtyCleared(input: {
   const document = getDocument(input.documentId);
   if (
     document?.source.kind === "disk" &&
-    document.diskConflict &&
+    (document.diskConflict || document.conflictDiskVersion) &&
     !document.dirty
   ) {
     input.loader.start(document.id, true);

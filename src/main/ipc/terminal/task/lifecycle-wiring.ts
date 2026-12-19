@@ -402,6 +402,9 @@ export function registerTerminalTaskLifecycleForwarding(
         !retainSurface &&
         !suppressedSurfaceClosePanelIds.delete(panelId)
       ) {
+        // A recovery document has no close listener. Never adopt this dead
+        // shell when the saved tab next claims its surface.
+        if (process) process.closeOnExit = true;
         forwardToWindow(
           id,
           PIER_BROADCAST.TERMINAL_SURFACE_CLOSE_REQUEST,

@@ -29,6 +29,7 @@ describe("Swift terminal state consistency via main IPC paths", () => {
       detachWindow: vi.fn(),
       performTerminalBindingAction: vi.fn(() => true),
       reconcileTerminals: vi.fn(),
+      requestTerminalPresentation: vi.fn(() => 1),
       setKeyboardForwardCallback: vi.fn(),
       setModifierForwardCallback: vi.fn(),
       setMouseForwardCallback: vi.fn(),
@@ -328,6 +329,38 @@ describe("Swift terminal state consistency via main IPC paths", () => {
     expect(recordAgentLaunch).not.toHaveBeenCalled();
   });
 
+  it("does not spawn an old renderer's create after session lookup resumes", async () => {
+    const { fakeAddon, invokeHandlers, win } = await setupHarness();
+    // The harness resets modules and installs its IPC mocks before these imports.
+    const state = await import("@main/state/terminal-session-state.ts");
+    const { nativeTerminalProcesses } = await import(
+      "@main/ipc/terminal/process/registry.ts"
+    );
+    const lookup = Promise.withResolvers<null>();
+    const entered = Promise.withResolvers<void>();
+    vi.mocked(state.readTerminalPanelSession).mockImplementationOnce(() => {
+      entered.resolve();
+      return lookup.promise;
+    });
+    const create = () =>
+      invokeHandlers.get("pier:terminal:create")?.(
+        { sender: win.webContents },
+        {
+          font: { family: "Menlo", size: 13 },
+          frame: { height: 400, width: 600, x: 0, y: 0 },
+          panelId: "interrupted",
+        }
+      );
+    const pending = create();
+    await entered.promise;
+    nativeTerminalProcesses.rendererGone(win.id);
+    const replacement = create();
+    lookup.resolve(null);
+    await expect(pending).resolves.toMatchObject({ ok: false });
+    await expect(replacement).resolves.toMatchObject({ ok: true });
+    expect(fakeAddon.createTerminal).toHaveBeenCalledTimes(1);
+  });
+
   it("keeps restored agent metadata when native create returns false", async () => {
     const { fakeAddon, invokeHandlers, win } = await setupHarness({
       savedSession: {
@@ -461,6 +494,117 @@ describe("Swift terminal state consistency via main IPC paths", () => {
         panelId: "terminal-1",
         title: "Claude Code",
       }
+    );
+  });
+
+  it("hides surfaces across renderer loss and reclaims the same PTY with a fresh sequence", async () => {
+    const { fakeAddon, invokeHandlers, handlers, win } = await setupHarness();
+    // setupHarness resets modules and loads the coordinator with its own addon.
+    const { terminalFocusCoordinator } = await import(
+      "@main/ipc/terminal/focus-coordinator.ts"
+    );
+    const sender = { sender: win.webContents };
+    const create = invokeHandlers.get("pier:terminal:create");
+    const args = {
+      panelId: "panel-1",
+      frame: { height: 400, width: 300, x: 0, y: 0 },
+      font: { family: ["Menlo"], size: 13 },
+      presentationId: 1,
+    };
+    const first = await create?.(sender, args);
+    expect(first).toMatchObject({ ok: true, generation: expect.any(Number) });
+    const present = handlers.get("pier:terminal:apply-host-snapshot");
+    present?.(sender, terminalPresentation("panel-1", 70));
+    terminalFocusCoordinator.resetRenderer(win as never);
+    expect(fakeAddon.applyTerminalWindowState).toHaveBeenLastCalledWith(
+      Buffer.from("window"),
+      expect.objectContaining({
+        keyboardTarget: { kind: "web" },
+        webOverlayRects: [],
+        terminals: [
+          {
+            panelId: "7::panel-1",
+            frame: null,
+            visible: false,
+            focused: false,
+          },
+        ],
+      })
+    );
+    handlers.get("pier:terminal:reconcile")?.(sender, []);
+    expect(fakeAddon.reconcileTerminals).toHaveBeenCalledWith(
+      Buffer.from("window"),
+      ["7::panel-1"]
+    );
+    const next = await create?.(sender, { ...args, presentationId: 42 });
+    expect(next).toEqual(first);
+    expect(fakeAddon.requestTerminalPresentation).toHaveBeenCalledWith({
+      nativePanelId: "7::panel-1",
+      presentationId: 42,
+    });
+    expect(fakeAddon.createTerminal).toHaveBeenCalledOnce();
+    present?.(sender, terminalPresentation("panel-1", 1));
+    expect(fakeAddon.applyTerminalWindowState).toHaveBeenLastCalledWith(
+      Buffer.from("window"),
+      expect.objectContaining({
+        rendererSequence: 1,
+        keyboardTarget: { kind: "terminal", panelId: "7::panel-1" },
+      })
+    );
+  });
+
+  it("starts a new interactive shell when the old one exited while the recovery page was showing", async () => {
+    const { fakeAddon, invokeHandlers, win } = await setupHarness();
+    // setupHarness resets modules, so use the registry bound to its IPC handlers.
+    const { nativeTerminalProcesses } = await import(
+      "@main/ipc/terminal/process/registry.ts"
+    );
+    const key = "7::panel-1";
+    const previous = nativeTerminalProcesses.begin(key, { lifecycleId: "" });
+    nativeTerminalProcesses.created(previous);
+    nativeTerminalProcesses.exited(key, previous.lifecycleId, 0);
+    previous.closeOnExit = true;
+    expect(nativeTerminalProcesses.inputGuard(key)()).toBe(false);
+    const result = await invokeHandlers.get("pier:terminal:create")?.(
+      { sender: win.webContents },
+      {
+        panelId: "panel-1",
+        frame: { height: 400, width: 300, x: 0, y: 0 },
+        font: { family: ["Menlo"], size: 13 },
+        presentationId: 42,
+      }
+    );
+    expect(result).toMatchObject({
+      ok: true,
+      generation: previous.generation + 1,
+    });
+    expect(fakeAddon.closeTerminal).toHaveBeenCalledWith(key);
+    expect(fakeAddon.requestTerminalPresentation).not.toHaveBeenCalled();
+    expect(nativeTerminalProcesses.inputGuard(key)()).toBe(true);
+  });
+
+  it("releases a shell that exited without a saved tab while keeping a running sibling", async () => {
+    const { fakeAddon, handlers, win } = await setupHarness();
+    // Use the same registry instance that setupHarness bound to this IPC route.
+    const { nativeTerminalProcesses } = await import(
+      "@main/ipc/terminal/process/registry.ts"
+    );
+    const lost = nativeTerminalProcesses.begin("7::missing", {
+      lifecycleId: "",
+    });
+    nativeTerminalProcesses.created(lost);
+    nativeTerminalProcesses.exited(lost.nativePanelId, lost.lifecycleId);
+    lost.closeOnExit = true;
+    const visible = nativeTerminalProcesses.begin("7::active");
+    nativeTerminalProcesses.created(visible);
+    handlers.get("pier:terminal:reconcile")?.({ sender: win.webContents }, []);
+    expect(fakeAddon.reconcileTerminals).toHaveBeenCalledWith(
+      Buffer.from("window"),
+      ["7::active"]
+    );
+    expect(lost.closed).toBe(true);
+    expect(nativeTerminalProcesses.inputGuard(visible.nativePanelId)()).toBe(
+      true
     );
   });
 

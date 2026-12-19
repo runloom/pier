@@ -27,6 +27,23 @@ describe("native terminal process ownership", () => {
     expect(closed).toMatchObject({ closed: true, exited: false });
     expect(moved.closed).toBe(false);
   });
+  it("invalidates only the lost document's queued and in-flight creates, keeping live input", () => {
+    const registry = createNativeProcessRegistry();
+    const queued = registry.creationGuard("7::queued");
+    const resolving = registry.begin("7::resolving");
+    const live = registry.begin("7::live");
+    registry.created(live);
+    const input = registry.inputGuard("7::live");
+    const sibling = registry.creationGuard("71::queued");
+    registry.rendererGone(7);
+    expect(queued()).toBe(false);
+    expect(resolving.closed).toBe(true);
+    expect(input()).toBe(true);
+    expect(sibling()).toBe(true);
+    expect(registry.creationGuard("7::queued")()).toBe(true);
+    expect(registry.exited("7::live", live.lifecycleId, 0)).toBe(true);
+  });
+
   it("keeps increasing generations after close and ignores an old exit", () => {
     const registry = createNativeProcessRegistry();
     const first = registry.begin("1::p", { savedGeneration: 4 });

@@ -1,10 +1,13 @@
 import type { PierFileTreeRevealOptions } from "@pier/ui/file/tree.tsx";
+import { isFileWatchPathExcluded } from "@shared/contracts/file/watch.ts";
 import { ancestorDirectoryPaths } from "../search/path-query-materialize.ts";
 import { revealFilesTreePath, tryRevealFilesTreePathOnce } from "./registry.ts";
 import {
   ensureAncestorDirectoryEntries,
   getFilesTreeSnapshot,
+  getFilesTreeWatch,
   loadFilesTreeDirectory,
+  reloadFilesTreeRoot,
 } from "./store.ts";
 import type { FilesTreeList } from "./visibility.ts";
 
@@ -16,16 +19,50 @@ const REVEAL_READY_BASE_DELAY_MS = 16;
  * not stuck on empty "loaded" stubs). Does not reveal — use after materialize
  * when the tree's revealPath prop or an explicit reveal should own selection.
  */
-export async function ensureFilesTreeAncestorsLoaded(target: {
-  list: FilesTreeList;
-  path: string;
-  root: string;
-}): Promise<void> {
+export async function ensureFilesTreeAncestorsLoaded(
+  target: { list: FilesTreeList; path: string; root: string } & (
+    | { intent?: "explicit" }
+    | { intent: "active-file"; fallbackError: string }
+  )
+): Promise<void> {
+  const ancestors = ancestorDirectoryPaths(target.path);
+  // 只复用本轮连续监听期间列过的目录。轮询可能遗漏下级变更，恢复监听
+  // 也不能补发缺口内的事件，按需重列一次后才可再次命中缓存。
+  if (target.intent === "active-file" && target.path) {
+    const snapshot = getFilesTreeSnapshot(target.root);
+    const watch = getFilesTreeWatch(target.root);
+    const entry = snapshot.entriesByPath.get(target.path);
+    if (
+      watch &&
+      !isFileWatchPathExcluded(target.path, watch.excludes) &&
+      entry?.kind === "file" &&
+      (ancestors.length === 0
+        ? watch.rootListed && !snapshot.rootError
+        : ancestors.every((path) => {
+            const directory = snapshot.entriesByPath.get(path);
+            return (
+              directory?.kind === "directory" &&
+              watch.listed.has(directory) &&
+              snapshot.directoryStatesByPath.get(path) === "loaded"
+            );
+          }))
+    ) {
+      return;
+    }
+    if (
+      ancestors.length === 0 &&
+      snapshot.rootLoaded &&
+      entry?.kind !== "directory"
+    ) {
+      await reloadFilesTreeRoot(target.root, target.list, target.fallbackError);
+      return;
+    }
+  }
   if (target.path.length > 0) {
     ensureAncestorDirectoryEntries(target.root, target.path);
   }
 
-  for (const directoryPath of ancestorDirectoryPaths(target.path)) {
+  for (const directoryPath of ancestors) {
     await loadFilesTreeDirectory(target.root, directoryPath, target.list);
   }
 

@@ -1,3 +1,4 @@
+import { nativeTerminalProcesses } from "@main/ipc/terminal/process/registry.ts";
 import {
   createRendererCommandService,
   TERMINAL_OPEN_RENDERER_TIMEOUT_MS,
@@ -402,6 +403,67 @@ describe("createRendererCommandService", () => {
       requestId: "renderer-req-open-timeout",
     });
     vi.useRealTimers();
+  });
+
+  it("revokes a timed-out task create without cancelling another panel or allowing a replay", async () => {
+    vi.useFakeTimers();
+    try {
+      const service = createRendererCommandService({
+        host: { send: () => 806 },
+      });
+      const task = {
+        cwd: "/repo",
+        label: "verify",
+        projectRootPath: "/repo",
+        rawCommand: "verify",
+        runId: "run-verify",
+        source: "history" as const,
+        startedAt: 1,
+        status: "running" as const,
+        taskId: "verify",
+      };
+      const args = {
+        font: { family: ["Menlo"], size: 13 },
+        frame: { height: 400, width: 600, x: 0, y: 0 },
+        initialInput: "verify",
+        launchId: "launch-expiring",
+        panelId: "verify",
+        task,
+      };
+      const result = service.execute(
+        {
+          initialInput: args.initialInput,
+          launchId: args.launchId,
+          task,
+          type: "terminal.open",
+          windowId: "main",
+        },
+        { taskLaunch: { electronWindowId: "805" }, timeoutMs: 10 }
+      );
+      const resolving = nativeTerminalProcesses.creationGuard(
+        "805::verify",
+        args
+      );
+      const sibling = nativeTerminalProcesses.creationGuard("805::other");
+      expect(resolving()).toBe(true);
+      expect(nativeTerminalProcesses.creationGuard("806::verify", args)()).toBe(
+        false
+      );
+      await vi.advanceTimersByTimeAsync(10);
+      await expect(result).resolves.toMatchObject({
+        ok: false,
+        error: { code: "platform_unavailable" },
+      });
+      expect(resolving()).toBe(false);
+      expect(nativeTerminalProcesses.creationGuard("805::verify", args)()).toBe(
+        false
+      );
+      expect(sibling()).toBe(true);
+    } finally {
+      nativeTerminalProcesses.closeWindow(805);
+      nativeTerminalProcesses.closeWindow(806);
+      vi.useRealTimers();
+    }
   });
 
   it("透传 renderer 失败结果", async () => {

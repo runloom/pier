@@ -33,6 +33,7 @@ import {
   addFilesTreeEntry,
   clearFilesTreeStore,
   getFilesTreeSnapshot,
+  subscribeFilesTreeSession,
 } from "@plugins/builtin/files/renderer/tree/store.ts";
 import { FILES_EDITOR_DEFAULT_EOL_SETTING_KEY } from "@plugins/builtin/files/settings.ts";
 import type { FileEntry } from "@shared/contracts/file.ts";
@@ -961,6 +962,59 @@ describe("file-tree-actions", () => {
     await action.handler(treeInvocation(file("src/dirty.ts")));
 
     expect(closeInstance).not.toHaveBeenCalled();
+  });
+
+  it("publishes multi-delete once and discards edits only under successfully trashed paths", async () => {
+    const { context, dialogs, files } = makeContext();
+    const paths = ["src/drop", "src/keep.ts", "src/last.ts"];
+    const documents = ["src/drop/a.ts", "src/keep.ts", "src/last.ts"].map(
+      (path) => ({
+        dirty: true,
+        id: path,
+        source: { kind: "disk" as const, path, root: ROOT },
+      })
+    );
+    addFilesTreeEntry(ROOT, directory("src/drop"));
+    for (const document of documents) {
+      addFilesTreeEntry(ROOT, file(document.source.path));
+    }
+    const seen: string[][] = [];
+    subscribeFilesTreeSession(ROOT, () =>
+      seen.push([...getFilesTreeSnapshot(ROOT).entriesByPath.keys()])
+    );
+    dialogs.choice.mockResolvedValueOnce("alt").mockResolvedValueOnce("alt");
+    files.trash.mockImplementation(async ({ path, root }) => {
+      if (path === "src/keep.ts") {
+        throw new Error("denied");
+      }
+      return { path, root, trashed: true };
+    });
+    const revertDocumentsToSaved = vi.fn();
+    const markDocumentsDeletedOnDisk = vi.fn();
+    const action = actionById(
+      treeActions(context, {
+        documentsForPathMutation: vi.fn(async () => documents),
+        markDocumentsDeletedOnDisk,
+        revertDocumentsToSaved,
+      } as unknown as Partial<FileEditorController>),
+      FILES_DELETE_COMMAND_ID
+    );
+    await action.handler(
+      treeInvocation({ ...directory("src/drop"), selectedPaths: paths })
+    );
+    expect(seen).toEqual([["src/keep.ts"]]);
+    expect(revertDocumentsToSaved.mock.calls.flat(2)).toEqual([
+      documents[0],
+      documents[2],
+    ]);
+    expect(markDocumentsDeletedOnDisk.mock.calls.flat(2)).toEqual([
+      documents[0],
+      documents[2],
+    ]);
+    expect(dialogs.alert).toHaveBeenCalledExactlyOnceWith({
+      body: "src/keep.ts: denied",
+      title: "Unable to delete",
+    });
   });
 
   it("reports multi-path trash failures once with per-path details", async () => {

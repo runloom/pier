@@ -4,6 +4,11 @@ import type { IpcRenderer } from "electron";
 export function installRendererBootHandshake(
   ipcRenderer: Pick<IpcRenderer, "on" | "send">
 ): () => void {
+  ipcRenderer.on(PIER.RENDERER_PING, (_event, id: unknown) => {
+    if (typeof id === "number" && Number.isSafeInteger(id)) {
+      ipcRenderer.send(PIER.RENDERER_PONG, id);
+    }
+  });
   let challenge: string | null = null;
   let mounted = false;
   const acknowledge = () => {

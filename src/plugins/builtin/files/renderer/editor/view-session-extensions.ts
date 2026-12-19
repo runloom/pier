@@ -112,7 +112,6 @@ export function resolveDocumentEditorChrome(input: {
 }): {
   documentReadOnly: boolean;
   language: FilesDocument["language"];
-  languageExtension: Extension | null;
   path: string | undefined;
   readOnly: boolean;
 } {
@@ -135,7 +134,6 @@ export function resolveDocumentEditorChrome(input: {
   return {
     documentReadOnly,
     language,
-    languageExtension: cmLanguageExtension(language, path),
     path,
     readOnly,
   };
